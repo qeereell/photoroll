@@ -1,0 +1,18 @@
+[package]
+name = "photobase-faces"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+photobase-core = { path = "../photobase-core" }
+photobase-media = { path = "../photobase-media" }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-24"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.41", features = ["bundled"] }
+sha2 = "0.10"
+
+[dev-dependencies]
+

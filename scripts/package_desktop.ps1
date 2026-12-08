@@ -1,0 +1,120 @@
+param(
+    [string]$OutputDirectory = 'artifacts/desktop/Photo Roll',
+    [string]$Executable = 'target/release/photobase-desktop.exe'
+)
+$ErrorActionPreference = 'Stop'
+$projectDirectory = Split-Path -Parent $PSScriptRoot
+$output = [IO.Path]::GetFullPath((Join-Path $projectDirectory $OutputDirectory))
+New-Item -ItemType Directory -Force $output | Out-Null
+& (Join-Path $PSScriptRoot 'prepare_face_assets.ps1') -Destination (Join-Path $OutputDirectory 'face-assets')
+Copy-Item -LiteralPath (Join-Path $projectDirectory $Executable) -Destination (Join-Path $output 'Photo Roll.exe') -Force
+$codecOutput = Join-Path $output 'video-codec'
+New-Item -ItemType Directory -Force $codecOutput | Out-Null
+Copy-Item -LiteralPath (Join-Path $projectDirectory 'assets/video-codec/ffmpeg.exe') -Destination $codecOutput -Force
+Get-ChildItem -LiteralPath (Join-Path $projectDirectory 'assets/video-codec') -Filter '*.dll' | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $codecOutput -Force }
+Copy-Item -LiteralPath (Join-Path $projectDirectory 'assets/video-codec/LICENSE-FFmpeg-LGPL-3.0.txt') -Destination $codecOutput -Force
+Copy-Item -LiteralPath (Join-Path $projectDirectory 'assets/video-codec/SOURCE.txt') -Destination $codecOutput -Force
+$placesOutput = Join-Path $output 'places'
+New-Item -ItemType Directory -Force $placesOutput | Out-Null
+foreach ($placeFile in @('geonames.sqlite','manifest.json','LICENSE-GeoNames.txt')) {
+    Copy-Item -LiteralPath (Join-Path $projectDirectory "assets/places/$placeFile") -Destination $placesOutput -Force
+}
+Copy-Item -LiteralPath (Join-Path $projectDirectory 'src/assets/fonts/manrope-OFL.txt') -Destination (Join-Path $output 'LICENSE-Manrope.txt') -Force
+@'
+Photo Roll — фотографии и видео
+
+Запуск: Photo Roll.exe. Папка face-assets и DLL рядом с приложением должны сохранять своё расположение.
+Настройки → Обновления: нажмите «Проверить обновления», чтобы увидеть версию, дату и описание последнего стабильного выпуска. Скачать архив можно со страницы выпуска на GitHub.
+Настройки → Оформление → Акцент: любой HEX/RGB, палитра, градиент и угол.
+«Применить акцент» сохраняет выбор. «Отменить правку» возвращает сохранённый вариант.
+Для сброса выберите «Стандартный синий», затем «Применить акцент». Закрытие отменяет несохранённое.
+Сканирование → выберите папки → Миниатюры и EXIF / Сканирование лиц / Полное сканирование.
+Пауза/продолжение/остановка доступны в очереди и внизу меню. Полный режим продолжает лица после ошибок отдельных файлов; итог с ошибками обозначен как частичный.
+После закрытия запустите анализ снова: готовые результаты используются автоматически.
+Модели загружаются только при необходимости нового анализа. Python и OpenCV не требуются.
+Раздел «Люди»: неизвестные лица, ручные имена, предложения для подтверждения, портреты и исправление групп.
+«Другой человек» открывает выбор, создание нового или отказ без назначения. Отмена не меняет данные.
+Подбор учитывает все актуальные подтверждения одной версии модели и до 64 отказов. Слабые совпадения открываются отдельно.
+Ошибки детектора можно отметить как «Не лицо» и вернуть через вкладку «Не лица».
+При обновлении базы версии 2 автоматически создаётся faces.sqlite.before-refinement-v2.sqlite. Старые сборки эту новую базу не открывают.
+Автоматического назначения имён и объединения нет. При изменении геометрии старые решения доступны для сверки.
+На Главной «В этот день» показывает снимки за тот же день 1, 3, 5, 10 и 15 лет назад. Нажмите на год, чтобы открыть фотографии. Учитываются только известные даты съёмки.
+Лента сгруппирована по дате съёмки EXIF. Неизвестные даты показаны отдельно.
+«Группировать похожие»: близкие кадры короткой серии занимают одну карточку. «+N похожих» — число дополнительных совпадающих кадров.
+«Посмотреть похожие» раскрывает серию под рядом. Можно выбрать обложку, исключить кадр или разгруппировать серию.
+Ручные решения сохраняются. Исключённые и разгруппированные кадры больше не объединяются автоматически; оригиналы не меняются.
+Алгоритм использует готовые миниатюры и EXIF: не более 3 секунд между соседями и 10 секунд на серию одного дня, до 64 кадров.
+Без достоверной даты или доступной миниатюры кадры остаются отдельно. Для подготовки используйте выбранные папки → «Миниатюры и EXIF».
+Автовыбор обложки — простая оценка резкости и экспозиции, ошибки сходства возможны.
+Фильтры находят скрытые кадры. Временная обложка выдачи не меняет постоянную; в раскрытии отмечены кадры вне фильтров.
+Просмотр с ленты листает все подходящие оригиналы, из раскрытой серии — её полный состав.
+Множественный выбор: нажмите «Выбрать», щёлкайте фотографии, Ctrl добавляет/снимает, Shift выбирает диапазон в текущей выдаче. В стопке выбирается обложка; раскройте её, чтобы отметить отдельные кадры или всю серию. Счётчик учитывает уникальные оригиналы. «Готово» снимает выбор.
+На странице человека или события нажмите «Закрепить». На Главной перетащите элемент за рукоятку или поставьте на неё фокус и нажмите ← или →. Нажатие на рукоятку открывает «Раньше» и «Позже».
+События: создавайте именованные события из выбранных фотографий. В разделе «События» можно менять название, обложку и состав. Удаление события не удаляет фотографии.
+При обновлении схемы 3 создаётся catalog.sqlite.before-stacks-v3.sqlite; старую программу поверх схемы 4 не открывать.
+Период / Люди / Место / Камера применяются вместе. Несколько людей — вместе на одном фото.
+Место — ближайший населённый пункт в пределах 100 км; справочник GeoNames, CC BY 4.0, geonames.org.
+Папка places рядом с EXE содержит обязательный локальный справочник и лицензию.
+Видео: MP4, MOV, M4V, MKV из подключённых папок; для существующих источников нажмите «Обновить видео» в разделе «Видео».
+Ролики хранятся в отдельном каталоге и не участвуют в анализе фотографий, лиц, стопок и Smart-папок.
+Доступны даты из метаданных, постеры, длительность, размер, фильтры, избранное и встроенный плеер.
+При отказе WebView2 Photo Roll передаёт перекодированное видео через локальный поток FFmpeg без ожидания обработки всего ролика. Для длинных и повреждённых роликов доступно системное открытие.
+Пробел — пауза, стрелки — 5 секунд. Для полного экрана используйте плавающую панель поверх видео.
+Неизвестные метаданные не заменяются датами файлов. Постеры берутся из Windows Shell, Media Foundation или комплектного FFmpeg.
+FFmpeg LGPL v3: video-codec/LICENSE-FFmpeg-LGPL-3.0.txt. Сборка BtbN n8.1.3-34-ga35157abb9-20261110; исходники и конфигурация: https://github.com/BtbN/FFmpeg-Builds и https://ffmpeg.org/download.html.
+Для уже обработанного видео без постера обновите подключённые папки в разделе «Видео». Photo Roll повторит попытку получить кадр при сканировании; результат зависит от установленных системных декодеров.
+В разделе «Альбомы» доступны ручные подборки фотографий с обложкой.
+В разделе «Дубль» нажмите «Сканировать дубликаты», чтобы найти точные копии среди фотографий из подключённых папок. Поиск можно отменить.
+«Сравнить две копии» показывает снимки рядом. Выберите, какой из них оставить. Вторая копия покинет исходную папку только после подтверждения отправки в корзину Windows. Место на диске может освободиться после очистки корзины.
+Чтобы вернуть копию в Photo Roll, восстановите её из корзины Windows и пересканируйте соответствующую подключённую папку.
+Фотографии, видео и результаты остаются локальными.
+
+Требования системы: Windows 10/11 x64 и Microsoft Edge WebView2 Runtime.
+WebView2 — системная зависимость Tauri; эта переносная сборка не включает его установщик.
+VC runtime включён рядом с EXE. Лицензии моделей и ONNX Runtime — в face-assets; VC — в LICENSE-vc-runtime.txt.
+Это переносная сборка прототипа, не подписанный установщик.
+'@ | Set-Content -LiteralPath (Join-Path $output 'README.txt') -Encoding utf8
+$rawFiles = @(Get-ChildItem -LiteralPath $output -Recurse -File | Where-Object Name -ne 'distribution-manifest.json')
+$files = @($rawFiles | ForEach-Object { [PSCustomObject]@{path=$_.FullName.Substring($output.Length).TrimStart([char]92);bytes=$_.Length;sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()} })
+$totalBytes = ($rawFiles | Measure-Object -Property Length -Sum).Sum
+@{created=(Get-Date).ToUniversalTime().ToString('o');files=$files;total_bytes=$totalBytes} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $output 'distribution-manifest.json') -Encoding utf8
+Compress-Archive -LiteralPath $output -DestinationPath ($output+'.zip') -Force
+
+# Update the launch path without closing an existing user window. Identical
+# loaded DLLs/models need no write. Windows permits renaming a mapped EXE;
+# preserve that previous image and restore the launch path if publication fails.
+function Copy-RootDependency([string]$Source, [string]$Destination) {
+    if ((Test-Path -LiteralPath $Destination) -and
+        (Get-FileHash -LiteralPath $Source -Algorithm SHA256).Hash -eq
+        (Get-FileHash -LiteralPath $Destination -Algorithm SHA256).Hash) { return }
+    Copy-Item -LiteralPath $Source -Destination $Destination -Force
+}
+$rootExecutable = Join-Path $projectDirectory 'Photo Roll.exe'
+try {
+    Copy-RootDependency (Join-Path $output 'Photo Roll.exe') $rootExecutable
+} catch {
+    if (-not (Test-Path -LiteralPath $rootExecutable)) { throw }
+    $previousDirectory = Join-Path $projectDirectory ('artifacts/desktop/previous-root/' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
+    New-Item -ItemType Directory -Force $previousDirectory | Out-Null
+    $previousExecutable = Join-Path $previousDirectory 'Photo Roll.exe'
+    Move-Item -LiteralPath $rootExecutable -Destination $previousExecutable
+    try { Copy-Item -LiteralPath (Join-Path $output 'Photo Roll.exe') -Destination $rootExecutable -Force }
+    catch { Move-Item -LiteralPath $previousExecutable -Destination $rootExecutable; throw }
+    Write-Output "Previous running image preserved: $previousExecutable"
+}
+$rootFaceAssets = Join-Path $projectDirectory 'face-assets'
+New-Item -ItemType Directory -Force $rootFaceAssets | Out-Null
+Get-ChildItem -LiteralPath (Join-Path $output 'face-assets') -File | ForEach-Object { Copy-RootDependency $_.FullName (Join-Path $rootFaceAssets $_.Name) }
+Get-ChildItem -LiteralPath $output -Filter 'LICENSE*.txt' -File | ForEach-Object { Copy-RootDependency $_.FullName (Join-Path $projectDirectory $_.Name) }
+$rootPlaces = Join-Path $projectDirectory 'places'
+New-Item -ItemType Directory -Force $rootPlaces | Out-Null
+Get-ChildItem -LiteralPath $placesOutput -File | ForEach-Object { Copy-RootDependency $_.FullName (Join-Path $rootPlaces $_.Name) }
+Get-ChildItem -LiteralPath $output -Filter '*.dll' | ForEach-Object {
+    Copy-RootDependency $_.FullName (Join-Path $projectDirectory $_.Name)
+}
+$rootCodec = Join-Path $projectDirectory 'video-codec'
+New-Item -ItemType Directory -Force $rootCodec | Out-Null
+Get-ChildItem -LiteralPath $codecOutput -File | ForEach-Object { Copy-RootDependency $_.FullName (Join-Path $rootCodec $_.Name) }
+
+Write-Output "Portable application: $output"
+Write-Output "Root application: $(Join-Path $projectDirectory 'Photo Roll.exe')"

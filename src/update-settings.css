@@ -1,0 +1,46 @@
+.update-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.update-summary dl { margin: 0; }
+.update-summary dt,
+.update-release time { color: var(--text-secondary); }
+.update-summary dd {
+  margin: 4px 0 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.update-settings button { min-height: 44px; }
+.update-settings button[aria-disabled=true] {
+  cursor: wait;
+}
+
+.update-status:not(:empty) { margin-top: 16px; }
+.update-release {
+  margin-top: 16px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+
+.update-release h4 { margin: 16px 0 8px; }
+.update-release button { margin-top: 12px; }
+.update-notes {
+  max-height: min(36vh, 300px);
+  overflow: auto;
+  padding: 10px 12px;
+  background: var(--surface-muted);
+  border-radius: 6px;
+  white-space: pre-wrap;
+}
+
+.update-notes:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}

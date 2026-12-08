@@ -1,0 +1,8 @@
+{
+  "source": "https://download.geonames.org/export/dump/cities5000.zip",
+  "retrieved_utc": "2026-11-09T17:45:50.674771+00:00",
+  "source_sha256": "550ec920954e46b7d2ff004354857383db49db4b07d848a0de80cb07b13117dd",
+  "rows": 70019,
+  "bytes": 8790016,
+  "sha256": "b2a01a18670fd57c17cf082c1f75c16ce20ea53348ee9cec738b9596e69b6ce2"
+}

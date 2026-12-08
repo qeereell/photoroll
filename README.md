@@ -7,3 +7,15 @@ Photo Roll — локальная фототека для Windows. Прилож�
 Переносимые сборки для Windows и списки изменений будут публиковаться в [GitHub Releases](https://github.com/qeereell/photoroll/releases).
 
 В Photo Roll откройте «Настройки → Обновления» и нажмите «Проверить обновления», чтобы увидеть доступную версию и её список изменений после выхода сборки с этой функцией.
+
+## Сборка из исходников
+
+Для Windows x64 нужны Node.js, Rust с инструментами MSVC и Visual Studio Build Tools с C++. Для запуска нужен WebView2 Runtime.
+
+```powershell
+npm ci
+./scripts/npm.ps1 run build
+./scripts/cargo.ps1 -CargoArguments @('build','--release','-p','photobase-desktop')
+```
+
+Сборка создаёт `target/release/photobase-desktop.exe`. Для полного переносимого комплекта используйте ZIP из релиза. Комплект включает модели, таблицу GeoNames и FFmpeg с файлами лицензий. Для локальной упаковки скопируйте папки `places` и `video-codec` из переносимого комплекта в `assets/` и запустите `scripts/package_desktop.ps1`. Тестовые медиатеки и локальные артефакты проверок хранятся вне этого репозитория.

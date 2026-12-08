@@ -1,0 +1,6 @@
+GeoNames cities5000 — https://www.geonames.org/
+Source: https://download.geonames.org/export/dump/cities5000.zip
+License: Creative Commons Attribution 4.0 https://creativecommons.org/licenses/by/4.0/
+Photo Roll subset: names, alternate-name search, coordinates, country, SQLite R-Tree.
+Nearest populated place within 100 km is an approximation, not an address or boundary.
+Data provided as is, without warranty of accuracy or completeness.

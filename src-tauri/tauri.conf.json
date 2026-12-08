@@ -1,0 +1,15 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Photo Roll",
+  "version": "0.1.1",
+  "identifier": "ru.photobase.desktop",
+  "build": { "frontendDist": "../dist", "devUrl": "http://localhost:1420" },
+  "app": {
+    "windows": [{ "label":"main", "title":"Photo Roll", "width":1440, "height":960, "minWidth":860, "minHeight":600 }],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost data:; media-src 'self' asset: http://asset.localhost blob: http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost http://127.0.0.1:*",
+      "assetProtocol": { "enable":true, "scope":[] }
+    }
+  },
+  "bundle": { "active":false, "icon":["icons/icon.ico"] }
+}

@@ -1,0 +1,11 @@
+[workspace]
+members = ["crates/photobase-core", "crates/photobase-media", "crates/photobase-faces", "src-tauri"]
+default-members = ["crates/photobase-core", "crates/photobase-media", "crates/photobase-faces"]
+resolver = "2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

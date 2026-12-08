@@ -1,0 +1,22 @@
+.smart-filter-fields{border:0;padding:0;margin:0;min-width:0;flex-shrink:0}.smart-sidebar{flex-shrink:0}.smart-sidebar>button{min-height:44px}.smart-sidebar p{line-height:1.5;overflow-wrap:anywhere}.smart-sidebar>button>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.smart-sidebar svg{flex-shrink:0}
+.sidebar:has(.smart-sidebar)>nav,.sidebar:has(.smart-sidebar)>.folder-list{flex-shrink:0}
+.smart-toolbar{flex-shrink:0;padding:0 0 12px;min-width:0}.smart-actions,.smart-scope{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.smart-actions>span{font-size:13px;color:var(--text-secondary);padding:4px 0}.smart-actions>button{min-height:44px;white-space:normal;text-align:left}.smart-scope:empty{display:none}.smart-scope{margin-top:8px}.smart-scope button{max-width:100%;min-height:44px;overflow-wrap:anywhere;white-space:normal}.smart-hint{margin:8px 0 0;font-size:13px;color:var(--text-secondary);line-height:1.5}.smart-problems{margin-top:12px;padding:12px;border:1px solid var(--danger-border);border-radius:8px;background:var(--danger-bg);color:var(--danger);line-height:1.5}.smart-problems p+p{margin-top:8px}.smart-error{color:var(--danger);line-height:1.5;overflow-wrap:anywhere;margin-top:12px}.smart-dialog{width:560px;max-height:calc(100vh - 32px);overflow:auto}.smart-dialog-body{padding:20px 24px;line-height:1.5;overflow-wrap:anywhere}.smart-name{display:flex;flex-direction:column;gap:8px;margin-bottom:16px}.smart-name input{width:100%;min-height:44px}.smart-name span{font-size:13px;color:var(--text-secondary)}.smart-summary{margin:12px 0 0;padding-left:20px}.smart-summary li+li{margin-top:8px}.smart-dialog .dialog-actions>button{min-height:44px}.page-heading:has(+.stack-toolbar) h1{overflow-wrap:anywhere}
+@media(max-width:760px){.smart-actions>button{font-size:14px}.smart-toolbar .smart-hint{font-size:14px}.smart-dialog-body{padding:16px}.smart-dialog .dialog-actions{padding:12px 16px}.smart-actions>span{flex-basis:100%}.smart-sidebar>button{min-height:48px}}
+
+@media (max-height: 700px) {
+  .main-area:has(.smart-toolbar) > .page-heading {
+    padding-block: 8px;
+  }
+
+  .main-area:has(.smart-toolbar) > .stack-toolbar {
+    margin-bottom: 6px;
+  }
+
+  .smart-toolbar {
+    padding-bottom: 6px;
+  }
+
+  .smart-actions {
+    row-gap: 4px;
+  }
+}

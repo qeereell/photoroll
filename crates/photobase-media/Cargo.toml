@@ -1,0 +1,22 @@
+[package]
+name = "photobase-media"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+# Opt-in local diagnostic build; absent from the normal portable application.
+media-profile = []
+
+[dependencies]
+photobase-core = { path = "../photobase-core" }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "tiff", "bmp"] }
+jpeg-decoder = { version = "0.3", default-features = false }
+kamadak-exif = "0.6"
+serde = { version = "1", features = ["derive"] }
+
+rusqlite = { version = "0.41", features = ["bundled"] }
+hpvcd = "0.3.4"
+
+[dev-dependencies]
+serde_json = "1"

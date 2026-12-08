@@ -1,0 +1,35 @@
+/* A photo-led viewer: controls float over the image and reserve no space. */
+.photo-viewer,.photo-viewer[open]{position:fixed;inset:0;width:100dvw;height:100dvh;max-width:none;max-height:none;margin:0;padding:0;border:0;border-radius:0;background:#0d0e10;color:#f5f6f8;overflow:hidden;box-shadow:none}
+.photo-viewer[open]{display:block}
+.photo-viewer::backdrop{background:#0d0e10}
+.viewer-stage{position:absolute;inset:0;display:flex;overflow:auto;overscroll-behavior:contain;scrollbar-width:none}
+.viewer-stage::-webkit-scrollbar{display:none}
+.viewer-picture{position:relative;flex:none;margin:auto;line-height:0}
+.viewer-picture>img{display:block;width:100%;height:100%;object-fit:contain;border:0;outline:0;border-radius:0;user-select:none}
+.photo-viewer button{height:40px;min-height:40px;border:0;background:rgba(20,23,28,.72);color:#fff;border-radius:8px;padding:8px;box-shadow:none}
+.photo-viewer button:hover{background:rgba(45,49,57,.92)}
+.photo-viewer button:disabled{opacity:.3}
+.photo-viewer button:focus-visible{outline:2px solid #a7c6ff;outline-offset:2px}
+.photo-viewer .icon-button{width:40px;padding:8px}
+.viewer-chrome{opacity:0;pointer-events:none;transition:opacity .14s ease}
+.controls-visible .viewer-chrome,.photo-viewer .viewer-chrome:focus-within,.photo-viewer .viewer-chrome:focus-visible{opacity:1;pointer-events:auto}
+.viewer-caption{position:absolute;top:16px;left:18px;max-width:calc(100% - 190px);padding:7px 10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;line-height:20px;border-radius:6px;background:rgba(20,23,28,.65);color:#fff}
+.viewer-controls{position:absolute;top:16px;right:16px;display:flex;gap:6px}
+.photo-viewer .viewer-prev,.photo-viewer .viewer-next{position:absolute;top:50%;transform:translateY(-50%);width:44px;height:60px;min-height:60px;padding:8px}
+.viewer-prev{left:16px}.viewer-next{right:16px}
+.viewer-zoom{position:absolute;bottom:16px;left:50%;transform:translateX(-50%);display:flex;gap:4px;align-items:center;white-space:nowrap}
+.photo-viewer .viewer-reset-zoom{min-width:60px;font-variant-numeric:tabular-nums}
+.photo-viewer .viewer-original{margin-left:4px;padding:8px 12px;font-size:13px}
+.photo-viewer .viewer-favorite{position:absolute;right:18px;bottom:18px;width:44px;height:44px;min-height:44px;border-radius:50%;opacity:0;pointer-events:none;transition:opacity .14s ease}
+.viewer-picture:hover .viewer-favorite,.viewer-picture:focus-within .viewer-favorite,.photo-viewer .viewer-favorite:focus-visible{opacity:1;pointer-events:auto}
+.viewer-info{position:absolute;right:16px;top:68px;width:310px;max-width:calc(100% - 32px);max-height:calc(100% - 148px);overflow:auto;padding:20px;background:rgba(25,28,33,.97);border:1px solid #454b55;border-radius:12px;color:#f5f6f8;line-height:20px}
+.viewer-info>div:first-child{display:flex;gap:12px;align-items:center}
+.viewer-info h2{font-size:16px;line-height:24px;font-weight:600;flex:1}
+.viewer-info dl{margin:12px 0 0}.viewer-info dt{font-size:12px;line-height:18px;color:#b9c0ca;margin-top:16px}.viewer-info dd{margin:4px 0 0;overflow-wrap:anywhere}
+.viewer-empty{margin:auto;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;max-width:520px;padding:24px;text-align:center;color:#f5f6f8;line-height:24px}
+.viewer-empty p{font-size:16px;overflow-wrap:anywhere}
+.viewer-action-error{position:absolute;top:74px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:12px;max-width:calc(100% - 32px);padding:8px 12px;border:1px solid #91554e;border-radius:8px;background:#442725;color:#ffb4ab}
+.viewer-action-error>span{overflow-wrap:anywhere}
+@media(max-width:600px){.viewer-controls{top:10px;right:10px;gap:4px}.viewer-caption{top:10px;left:10px;max-width:calc(100% - 155px);font-size:12px}.photo-viewer .viewer-prev{left:8px}.photo-viewer .viewer-next{right:8px}.viewer-zoom{bottom:10px;gap:2px}.viewer-info{top:60px;right:10px;max-width:calc(100% - 20px)}.photo-viewer .viewer-favorite{right:12px;bottom:64px}}
+@media(pointer:coarse){.viewer-chrome{opacity:1;pointer-events:auto}.photo-viewer .viewer-favorite{opacity:1;pointer-events:auto}.photo-viewer button{min-width:44px;min-height:44px}}
+@media(prefers-reduced-motion:reduce){.viewer-chrome,.photo-viewer .viewer-favorite{transition:none}}

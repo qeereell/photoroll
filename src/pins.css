@@ -1,0 +1,28 @@
+.pin-row { margin: 4px 0 8px; min-width: 0; flex: none; }
+.pin-row h2, .pin-sidebar h2 { margin: 0 0 4px; font-size: 13px; color: var(--text-secondary); }
+.pin-strip { display: flex; gap: 8px; overflow-x: auto; padding: 3px; }
+.pin-card { display: flex; align-items: center; flex: none; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
+.pin-card:focus-within, .pin-card.pin-target { border-color: var(--focus); }
+.pin-card .pin-link, .pin-sidebar .pin-link, .pin-card .pin-grip { background: transparent; border: 0; }
+.pin-link { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px 8px; text-align: left; }
+.pin-name { max-width: 18ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pin-image { width: 38px; height: 32px; border-radius: 6px; overflow: hidden; flex: none; display: grid; place-items: center; color: var(--text-secondary); background: var(--surface-muted); }
+.pin-image.person { width: 32px; border-radius: 50%; }
+.pin-image img { width: 100%; height: 100%; object-fit: cover; }
+.pin-image svg { width: 18px; height: 18px; }
+.pin-image .face-placeholder { display: grid; place-items: center; height: 100%; width: 100%; }
+.pin-card .pin-grip { padding: 3px; min-width: 26px; min-height: 36px; cursor: grab; touch-action: none; color: var(--text-secondary); }
+.pin-grip:active { cursor: grabbing; }
+.pin-card button:hover, .pin-sidebar button:hover { background: var(--selected-bg); }
+.pin-sidebar { min-width: 0; margin: 12px 0 4px; flex: none; }
+.pin-sidebar h2 { padding: 0 10px; }
+.pin-sidebar .pin-link { width: 100%; justify-content: flex-start; min-height: 34px; }
+.pin-sidebar .pin-image { height: 23px; width: 30px; }
+.pin-sidebar .pin-image.person { width: 23px; }
+
+@media (max-height: 740px) {
+  .main-area > .pin-row { display: flex; align-items: center; gap: 8px; margin: 2px 0; }
+  .pin-row h2 { width: 104px; flex: none; margin: 0; line-height: 1.25; }
+  .pin-row .pin-strip { min-width: 0; }
+  .main-area > .pin-row ~ .page-heading { padding-block: 6px; }
+}

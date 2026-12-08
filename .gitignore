@@ -1,0 +1,25 @@
+/target/
+/node_modules/
+/dist/
+*.tsbuildinfo
+/src-tauri/gen/
+/artifacts/
+/.tools/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.scan.lock
+/Photo Roll.exe
+/face-assets/
+/*.dll
+
+# Local configuration and portable dependencies
+.env
+.env.*
+*.pem
+*.pfx
+*.key
+/assets/video-codec/*.exe
+/assets/video-codec/*.dll
+/video-codec/
+/places/
