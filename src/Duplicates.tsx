@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState} from 'react';
+import {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {invoke} from '@tauri-apps/api/core';
 import {Copy, FolderOpen, ImageOff, Scan, Square} from 'lucide-react';
 import {api, fileName, assetUrl, readableError} from './api';
@@ -146,6 +146,7 @@ export default function Duplicates({hasRoots, onPhotoChanged}: {hasRoots: boolea
   const opening = useRef(0);
   const comparisonOpener = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const focusHeadingAfterRecycle = useRef(false);
   const scroll = useRef<HTMLDivElement>(null);
   const isActive = active(progress);
   const completeId = progress?.status === 'complete' ? progress.id : null;
@@ -179,6 +180,13 @@ export default function Duplicates({hasRoots, onPhotoChanged}: {hasRoots: boolea
   }, [completeId, offset, progress?.groups, progress?.files]);
 
   useEffect(() => () => { opening.current += 1; }, []);
+
+  useLayoutEffect(() => {
+    if (!comparison && focusHeadingAfterRecycle.current) {
+      focusHeadingAfterRecycle.current = false;
+      heading.current?.focus();
+    }
+  }, [comparison]);
 
   async function control(action: 'start' | 'cancel') {
     setError('');
@@ -238,12 +246,12 @@ export default function Duplicates({hasRoots, onPhotoChanged}: {hasRoots: boolea
   }
 
   function applyRecycleProgress(updated: Progress) {
+    focusHeadingAfterRecycle.current = true;
     setResult(null);
     setProgress(updated);
     setOffset(value => Math.min(value, Math.max(0, Math.ceil(updated.groups / pageSize) - 1) * pageSize));
     setComparison(null);
     onPhotoChanged();
-    requestAnimationFrame(() => heading.current?.focus());
   }
 
   const groups = result?.id === completeId && result?.offset === offset ? result.groups : [];

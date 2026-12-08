@@ -1,7 +1,7 @@
-import {useEffect,useRef,useState} from 'react';
+import {lazy,Suspense,useEffect,useRef,useState} from 'react';
 import {listen} from '@tauri-apps/api/event';
 import {invoke} from '@tauri-apps/api/core';
-import {ArrowLeft,ArrowRight,CalendarDays,Check,Copy,Crop,Folder,FolderPlus,Heart,HelpCircle,Home,Images,Menu,Moon,Pause,Play,RefreshCw,Scan,Search,Settings,Sun,Users,Film,X} from 'lucide-react';
+import {ArrowLeft,ArrowRight,CalendarDays,Check,Copy,Crop,Folder,FolderPlus,Heart,HelpCircle,Home,Images,MapPin,Menu,Moon,Pause,Play,RefreshCw,Scan,Search,Settings,Sun,Users,Film,X} from 'lucide-react';
 import logoUrl from './assets/logo.png';
 import Memories, {memoryAge} from './Memories';
 import type {MemoryDay} from './api';
@@ -32,7 +32,9 @@ import UpdateSettings,{useUpdates} from './UpdateSettings';
 import SupportSettings from './SupportSettings';
 import {api,fileName,readableError} from './api';
 import type {Photo,Progress,Root,ScanJob} from './api';
+import type {PlaceQuery} from './places-api';
 
+const Places=lazy(()=>import('./Places'));
 const nf=new Intl.NumberFormat('ru-RU');
 const settingsTabs = ['appearance', 'storage', 'updates', 'help'] as const;
 const settingsLabels = {
@@ -53,7 +55,9 @@ export default function App(){
   const faces=useFaceAnalysis();
   const updates=useUpdates();
   const [booted,setBooted]=useState(false);const [roots,setRoots]=useState<Root[]>([]);
-  const [view,setView]=useState<'home'|'all'|'favorites'|'people'|'scan'|'videos'|'screenshots'|'events'|'albums'|'duplicates'|'memory'>('home');const [rootId,setRootId]=useState<number|null>(null);
+  const [view,setView]=useState<'home'|'all'|'favorites'|'people'|'scan'|'videos'|'screenshots'|'events'|'albums'|'duplicates'|'memory'|'places'>('home');const [rootId,setRootId]=useState<number|null>(null);
+  const [placesFavorite,setPlacesFavorite]=useState(false);
+  const [placesViewer,setPlacesViewer]=useState<PlaceQuery|null>(null);
   const [memory,setMemory]=useState<MemoryDay|null>(null);
   const memoryQuery=view==='memory'&&memory?{collapse_portraits:true,capture_day:memory.day,search:'',root_id:null,favorite_only:false,oldest_first:false,group_similar:false}:null;
   const [albumSelection,setAlbumSelection]=useState<number[]|null>(null),[albumId,setAlbumId]=useState<number|null>(null),[albumViewer,setAlbumViewer]=useState<number|null>(null);
@@ -124,7 +128,6 @@ export default function App(){
       if(sidebar?.contains(document.activeElement)||document.activeElement===document.body)menu.focus();
     };
   },[mobile]);
-  const lastRefresh=useRef(0);
   const acceptedJob=useRef(0);const startingJob=useRef(false);
   const [job,setJob]=useState<ScanJob|null>(null);
   useEffect(()=>{document.documentElement.dataset.theme=theme;localStorage.setItem('photobase-theme',theme);},[theme]);
@@ -136,18 +139,36 @@ export default function App(){
     let timer:ReturnType<typeof setTimeout>;
     let previous='';
     let previousJob=0;
+    let lastRefresh={job:0,at:0};
+    let rootsRequest=0;
+    async function refreshCatalog(id:number){
+      lastRefresh={job:id,at:performance.now()};
+      const request=++rootsRequest;
+      setRevision(n=>n+1);
+      try{
+        const result=await api.roots();
+        if(active&&request===rootsRequest)setRoots(result);
+      }catch(e){if(active&&request===rootsRequest)setError(readableError(e));}
+    }
+    const subscription=listen<number>('scan-catalog-updated',({payload:id})=>{
+      if(active&&id>=acceptedJob.current)void refreshCatalog(id);
+    }).catch(()=>()=>{});
     async function poll(){try{const value=await api.scanStatus();if(active&&!startingJob.current&&value.id>=acceptedJob.current){
       acceptedJob.current=value.id;
       setJob(old=>!old||value.id>=old.id?value:old);
       const running=['starting','running','paused','cancelling'].includes(value.status);
       setScanning(running);setPaused(value.status==='paused');
       setProgress({status:value.status,candidates:value.processed,added:0,changed:0,unchanged:value.cached,errors:value.errors,elapsed_ms:value.elapsed_ms});
-      if(value.id&&(previousJob!==value.id||previous!==value.status||(running&&Date.now()-lastRefresh.current>1500))){
-        lastRefresh.current=Date.now();setRevision(n=>n+1);setRoots(await api.roots());
-      }previous=value.status;previousJob=value.id;
+      if(value.id){
+        const statusChanged=previousJob!==value.id||previous!==value.status;
+        if(lastRefresh.job!==value.id)lastRefresh={job:value.id,at:performance.now()};
+        if((statusChanged&&(!running||value.status==='paused'))||
+          (running&&performance.now()-lastRefresh.at>1500))void refreshCatalog(value.id);
+      }
+      previous=value.status;previousJob=value.id;
     }}catch(e){if(active)setError(readableError(e));}finally{if(active)timer=setTimeout(poll,250);}}
     void poll();
-    return()=>{active=false;clearTimeout(timer);};
+    return()=>{active=false;clearTimeout(timer);void subscription.then(unlisten=>unlisten());};
   },[]);
   useEffect(()=>{let active=true;let timer:ReturnType<typeof setTimeout>;const unlisten=listen('stacks-updated',()=>{clearTimeout(timer);timer=setTimeout(()=>{if(active)setStackRevision(n=>n+1);},150);}).catch(()=>()=>{});return()=>{active=false;clearTimeout(timer);void unlisten.then(fn=>fn());};},[]);
   useEffect(()=>{
@@ -199,7 +220,7 @@ export default function App(){
     }
   }
 
-  function navigate(next:'home'|'all'|'favorites'|'people'|'scan'|'videos'|'screenshots'|'events'|'albums'|'duplicates'){smart.leave(()=>{const key=++navigation.current;setPinRoute(next==='people'||next==='events'?{key}:null);setView(next);setRootId(null);setMobile(false);});}
+  function navigate(next:'home'|'all'|'favorites'|'people'|'scan'|'videos'|'screenshots'|'events'|'albums'|'duplicates'|'places'){smart.leave(()=>{const key=++navigation.current;setPinRoute(next==='people'||next==='events'?{key}:null);setView(next);setRootId(null);setMobile(false);});}
   const title=smart.selected?smart.selected.name:debounced?'Результаты поиска':rootId?fileName(roots.find(root=>root.id===rootId)?.path||'Папка'):view==='home'?'Последние фотографии':view==='favorites'?'Избранное':view==='scan'?'Сканирование':view==='screenshots'?'Скриншоты':'Все фотографии';
   
   const nav=(<><div className="brand"><img src={logoUrl} alt="" className="brand-logo" width="26" height="26"/><span>Photo Roll</span></div><nav aria-label="Основная навигация">
@@ -211,6 +232,7 @@ export default function App(){
     <button type="button" aria-current={view==='albums'?'page':undefined} onClick={()=>{navigate('albums');setAlbumId(null);}}><Images size={21}/>Альбомы</button>
     <button type="button" aria-current={view==='events'&&!currentPin?'page':undefined} onClick={()=>navigate('events')}><CalendarDays size={21}/>События</button>
     <button type="button" aria-current={view==='people'&&!currentPin?'page':undefined} onClick={()=>navigate('people')}><Users size={21}/>Люди</button>
+    <button type="button" aria-current={view==='places'?'page':undefined} onClick={()=>navigate('places')}><MapPin size={21}/>Места</button>
     <button type="button" aria-current={view==='scan'?'page':undefined} onClick={()=>navigate('scan')}><Scan size={21}/>Сканирование</button>
     <button type="button" aria-current={!smart.selected&&view==='favorites'&&!rootId?'page':undefined} onClick={()=>navigate('favorites')}><Heart size={21}/>Избранное</button>
   </nav><PinSidebar items={pins.items} onOpen={openPin} currentToken={currentPin?.token}/><section className="folder-list" aria-label="Подключённые папки"><h2>Папки</h2>{roots.length?roots.map(root=><button type="button" key={root.id} aria-current={!smart.selected&&rootId===root.id?'page':undefined} title={root.path} onClick={()=>smart.leave(()=>{setRootId(root.id);setView('all');setMobile(false);})}><Folder size={18}/><span>{fileName(root.path)}</span><small title={`${nf.format(root.count)} фото · ${nf.format(root.video_count||0)} видео`}>{nf.format(root.count)} фото</small></button>):<p>Подключённые папки появятся здесь.</p>}</section>
@@ -286,6 +308,16 @@ export default function App(){
       <Screenshots revision={revision} onOpenPhoto={(p,category)=>{setViewerStack(null);setViewerScreenshotCategory(category);setPhoto(p);}} onUpdateCount={()=>{api.screenshotCount().then(setScreenshotCount);setRevision(r=>r+1);}} onError={setError}/>
     ):view==='duplicates'?(
       <Duplicates hasRoots={roots.length > 0} onPhotoChanged={()=>setRevision(n=>n+1)}/>
+    ):view==='places'?(
+      <Suspense fallback={<div className="empty-state" role="status">Открываем карту…</div>}>
+        {booted&&<Places query={{...galleryQuery,collapse_portraits:false,group_similar:false,favorite_only:placesFavorite}}
+          revision={revision+dateRevision} size={size} favorite={placesFavorite} onFavorite={setPlacesFavorite}
+          onOpen={(p,scope)=>{setPlacesViewer(scope);setPhoto(p);}} onError={setError}
+          filters={<GalleryFilters value={filters} onChange={setFilters} oldest={oldest} onSort={setOldest} size={size} onSize={setSize}
+            revision={revision} extra={!!search||placesFavorite}
+            onReset={()=>{setFilters(emptyFilters);setSearch('');setPlacesFavorite(false);}}
+            hideScreenshots={hideScreenshots} onToggleHideScreenshots={value=>{setHideScreenshots(value);void api.setting('hide_screenshots',String(value));}}/>}/>}
+      </Suspense>
     ):view==='videos'?(
       <Videos roots={roots} revision={revision} search={debounced} scanning={scanning} onRefresh={refreshFolders} onAddFolder={addFolder}/>
     ):view==='scan'?(
@@ -373,7 +405,7 @@ export default function App(){
       )}
     </Dialog>}
     {guide!==null&&<section className="guide-popover" aria-label="Быстрый старт"><div className="guide-meta"><span>Шаг {guide+1} из {steps.length}</span><button type="button" className="icon-button compact" aria-label="Закрыть гайд и сохранить шаг" onClick={()=>setGuide(null)}><X size={17}/></button></div><h2>{steps[guide].title}</h2><p>{steps[guide].text}</p><div className="guide-actions"><button type="button" className="text-button" onClick={stopGuide}>Пропустить</button><div><button type="button" className="icon-button" aria-label="Предыдущий шаг" disabled={guide===0} onClick={()=>{setGuide(guide-1);void saveGuide(String(guide-1));}}><ArrowLeft size={17}/></button><button type="button" className="primary" onClick={nextGuide}>{guide===steps.length-1?'Готово':'Далее'}{guide===steps.length-1?<Check size={17}/>:<ArrowRight size={17}/>}</button></div></div></section>}
-    {photo&&<Viewer photo={photo} revision={memoryQuery?revision+dateRevision:0} query={memoryQuery??(albumViewer?albumQuery(albumViewer):eventViewerId?{search:"",favorite_only:false,oldest_first:false,root_id:null,event_id:eventViewerId,group_similar:false}:viewerScreenshotCategory?{search:"",favorite_only:false,oldest_first:false,root_id:null,group_similar:false,screenshot_category:viewerScreenshotCategory}:viewerStack?{search:"",favorite_only:false,oldest_first:oldest,root_id:null,stack_id:viewerStack,group_similar:false,collapse_portraits:true}:{...galleryQuery,group_similar:false})} onClose={()=>{setPhoto(null);setAlbumViewer(null);setViewerScreenshotCategory(null);setEventViewerId(null);}} onChanged={()=>setRevision(n=>n+1)} onError={setError}/>}
+    {photo&&<Viewer photo={photo} revision={memoryQuery||placesViewer?revision+dateRevision:0} query={placesViewer??memoryQuery??(albumViewer?albumQuery(albumViewer):eventViewerId?{search:"",favorite_only:false,oldest_first:false,root_id:null,event_id:eventViewerId,group_similar:false}:viewerScreenshotCategory?{search:"",favorite_only:false,oldest_first:false,root_id:null,group_similar:false,screenshot_category:viewerScreenshotCategory}:viewerStack?{search:"",favorite_only:false,oldest_first:oldest,root_id:null,stack_id:viewerStack,group_similar:false,collapse_portraits:true}:{...galleryQuery,group_similar:false})} onClose={()=>{setPhoto(null);setPlacesViewer(null);setAlbumViewer(null);setViewerScreenshotCategory(null);setEventViewerId(null);}} onChanged={()=>setRevision(n=>n+1)} onError={setError}/>}
     <button type="button" className="floating-help" aria-label="Открыть помощь" title="Быстрый старт" onClick={()=>{setSettingsTab('help');setSettings(true);}}><HelpCircle size={20}/></button>
   </div>;
 }

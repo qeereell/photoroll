@@ -5,8 +5,15 @@ use std::path::Path;
 use tauri::State;
 
 #[tauri::command]
-pub fn screenshot_count(state: State<'_, AppState>) -> Result<u64, String> {
-    screenshots::screenshot_count(&state.database).map_err(|e| e.to_string())
+pub async fn screenshot_count(state: State<'_, AppState>) -> Result<u64, String> {
+    let database = state.database.clone();
+    // Classification can wait for the scanner's SQLite writer. Keep that
+    // wait off the window thread so the gallery can read committed revisions.
+    tauri::async_runtime::spawn_blocking(move || {
+        screenshots::screenshot_count(&database).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

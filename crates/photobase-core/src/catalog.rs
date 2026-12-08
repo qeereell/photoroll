@@ -4,11 +4,22 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub mod places;
+
 pub fn ensure_catalog(database: &Path) -> Result<()> {
+    open_catalog_session(database).map(drop)
+}
+
+/// Keeps the catalog pager open between desktop jobs, without a read transaction.
+/// This avoids closing, checkpointing and recreating the WAL when the last
+/// short-lived command connection goes away.
+pub fn open_catalog_session(database: &Path) -> Result<Connection> {
     if let Some(parent) = database.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    initialize(&Connection::open(database)?)
+    let connection = Connection::open(database)?;
+    initialize(&connection)?;
+    Ok(connection)
 }
 
 pub(crate) fn open(database: &Path) -> Result<Connection> {
@@ -86,6 +97,7 @@ pub struct GalleryQuery {
     pub screenshot_category: Option<String>,
     pub event_id: Option<i64>,
     pub album_id: Option<i64>,
+    pub bounds: Option<places::Bounds>,
 }
 
 const COLUMNS: &str = "p.id,p.path,p.size_bytes,p.modified_ns,p.content_revision,
@@ -287,6 +299,9 @@ fn order(query: &GalleryQuery) -> &'static str {
     }
 }
 fn source(query: &GalleryQuery) -> String {
+    if let Some(bounds) = query.bounds {
+        return places::source(bounds);
+    }
     if let Some(id) = query.stack_id {
         // A series is bounded to 64 members. Start at its membership index,
         // rather than scanning the archive date index to find its neighbors.
@@ -339,13 +354,30 @@ pub fn memory_days(database: &Path, today: &str) -> Result<Vec<MemoryDay>> {
 }
 
 pub fn list_photos(database: &Path, query: &GalleryQuery) -> Result<PhotoPage> {
-    if query.group_similar && query.stack_id.is_none() {
+    if let Some(bounds) = query.bounds {
+        bounds.validate()?;
+    }
+    if query.bounds.is_none() && query.group_similar && query.stack_id.is_none() {
         return list_stacked(database, query);
     }
     let connection = open(database)?;
-    let (condition, mut args) = filtered(&connection, database, query)?;
-    let total = if query.offset == 0 {
-        connection.query_row(&format!("SELECT count(*) FROM photo_gallery g JOIN photos p ON p.id=g.photo_id {FILTER_JOINS} {condition}"),rusqlite::params_from_iter(args.iter()),|r|unsigned(r,0))?
+    let (condition, args) = filtered(&connection, database, query)?;
+    photo_page(&connection, query, &condition, args, None)
+}
+
+fn photo_page(
+    connection: &Connection,
+    query: &GalleryQuery,
+    condition: &str,
+    mut args: Vec<rusqlite::types::Value>,
+    known_total: Option<u64>,
+) -> Result<PhotoPage> {
+    let total = if let Some(total) = known_total {
+        total
+    } else if query.offset == 0 {
+        let count_source = query.bounds.map(places::source).unwrap_or_else(||
+            format!("photo_gallery g JOIN photos p ON p.id=g.photo_id {FILTER_JOINS}"));
+        connection.query_row(&format!("SELECT count(*) FROM {count_source} {condition}"),rusqlite::params_from_iter(args.iter()),|r|unsigned(r,0))?
     } else {
         0
     };
@@ -588,6 +620,9 @@ pub struct PhotoNeighbors {
     pub next: Option<PhotoItem>,
 }
 pub fn photo_neighbors(database: &Path, id: i64, query: &GalleryQuery) -> Result<PhotoNeighbors> {
+    if let Some(bounds) = query.bounds {
+        bounds.validate()?;
+    }
     let mut connection = open(database)?;
     let (condition, args) = filtered(&connection, database, query)?;
     let tx = connection.transaction()?;
@@ -681,11 +716,13 @@ pub fn save_details(database: &Path, photo: &PhotoItem, details: &PhotoDetails) 
         (Some(lat), Some(lon)) => crate::geography::nearest(&crate::geography::open()?, lat, lon)?,
         _ => None,
     };
+    let mut trace = crate::catalog_trace::CatalogTrace::new("photo-details");
     let mut connection = open(database)?;
     // Reserve the writer before reading the revision. Two deferred transactions can
     // both read, then fail their read-to-write upgrade without invoking busy_timeout.
     // BEGIN IMMEDIATE waits first and reads the revision after the previous commit.
-    let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let tx = trace.time("writer", || connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate))?;
+    let write = trace.now();
     let current: Option<i64> = tx
         .query_row(
             "SELECT content_revision FROM photos WHERE id=?1",
@@ -742,7 +779,8 @@ pub fn save_details(database: &Path, photo: &PhotoItem, details: &PhotoDetails) 
     if let Some(place) = place {
         tx.execute("UPDATE photo_gallery SET place_id=?2,place_name=?3,place_distance_km=?4 WHERE photo_id=?1",params![photo.id,place.id,place.name,place.distance])?;
     }
-    tx.commit()?;
+    trace.record("write", write);
+    trace.time("commit", || tx.commit())?;
     Ok(true)
 }
 

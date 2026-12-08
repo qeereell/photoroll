@@ -1,4 +1,5 @@
 import {invoke,convertFileSrc} from '@tauri-apps/api/core';
+import type {MapBounds} from './places-api';
 export interface Details {width:number;height:number;taken_at:string|null;make:string|null;model:string|null;latitude:number|null;longitude:number|null;orientation:number}
 export interface StackInfo {id:number;total:number;matching:number;cover_id:number}
 export interface Photo {stack?:StackInfo;portrait_other_id?:number;id:number;capture_day?:string|null;path:string;size_bytes:number;modified_ns:string;content_revision:number;favorite:boolean;details:Details|null}
@@ -15,7 +16,7 @@ export interface PinItem {kind:PinKind;token:string;id:number;name:string;image_
 export type PinChange={action:'add';id:number}|{action:'remove';token:string}|{action:'move';token:string;target:string};
 export interface EventPhoto{id:number;path:string;taken_at:string|null}
 export interface MemoryDay {day:string; years:number; count:number; cover_id:number; cover_revision:number}
-export interface Query {capture_day?:string;hide_screenshots?:boolean;screenshot_category?:string;album_id?:number|null;event_id?:number|null;people_epoch?:string|null;root_path?:string|null;group_similar?:boolean;collapse_portraits?:boolean;stack_id?:number|null;offset:number;limit:number;search:string;favorite_only:boolean;oldest_first:boolean;root_id:number|null;person_id?:number|null;person_ids?:number[];year?:number|null;month?:number|null;camera?:string|null;place_id?:number|null}
+export interface Query {bounds?:MapBounds;capture_day?:string;hide_screenshots?:boolean;screenshot_category?:string;album_id?:number|null;event_id?:number|null;people_epoch?:string|null;root_path?:string|null;group_similar?:boolean;collapse_portraits?:boolean;stack_id?:number|null;offset:number;limit:number;search:string;favorite_only:boolean;oldest_first:boolean;root_id:number|null;person_id?:number|null;person_ids?:number[];year?:number|null;month?:number|null;camera?:string|null;place_id?:number|null}
 export interface DayGroup {day:string|null;count:number;originals?:number}
 export interface FilterOption {value:string;label:string;count:number}
 export interface PhotoPage {total:number;offset:number;items:Photo[]}

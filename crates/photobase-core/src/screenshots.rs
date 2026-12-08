@@ -343,7 +343,9 @@ pub fn migrate(connection: &Connection) -> Result<()> {
 
 /// Evaluates pending photos that have not been scored yet, or whose revision changed.
 pub fn sync_screenshots(connection: &Connection) -> Result<u64> {
-    migrate(connection)?;
+    let mut trace = crate::catalog_trace::CatalogTrace::new("screenshots");
+    trace.time("migrate", || migrate(connection))?;
+    let read = trace.now();
 
     // Select candidate photos needing evaluation
     let mut stmt = connection.prepare(
@@ -379,6 +381,7 @@ pub fn sync_screenshots(connection: &Connection) -> Result<u64> {
         .filter_map(std::result::Result::ok)
         .collect();
 
+    trace.record("read-pending", read);
     if pending.is_empty() {
         return Ok(0);
     }
@@ -396,9 +399,10 @@ pub fn sync_screenshots(connection: &Connection) -> Result<u64> {
                  category=excluded.category,
                  triggers_matched=excluded.triggers_matched,
                  evaluated_at_ms=excluded.evaluated_at_ms
-             WHERE state='auto'",
+             WHERE state='auto' AND screenshots.content_revision < excluded.content_revision",
         )?;
 
+        let write = trace.now();
         for p in &pending {
             let eval = evaluate_screenshot(
                 &p.path,
@@ -419,15 +423,17 @@ pub fn sync_screenshots(connection: &Connection) -> Result<u64> {
                 now
             ])?;
         }
+        trace.record("classify-and-write", write);
     }
-    tx.commit()?;
+    trace.time("commit", || tx.commit())?;
     Ok(pending.len() as u64)
 }
 
 /// Returns the total active count of screenshots for the sidebar badge.
 pub fn screenshot_count(database: &Path) -> Result<u64> {
+    let mut trace = crate::catalog_trace::CatalogTrace::new("screenshot-count");
     let connection = open_connection(database)?;
-    migrate(&connection)?;
+    trace.time("migrate", || migrate(&connection))?;
     let _ = sync_screenshots(&connection);
     let count: i64 = connection.query_row(
         "SELECT COUNT(*) FROM screenshots s

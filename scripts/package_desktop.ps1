@@ -84,10 +84,15 @@ Photo Roll — фотографии и видео
 Период / Люди / Место / Камера применяются вместе. Несколько людей — вместе на одном фото.
 Место — ближайший населённый пункт в пределах 100 км; справочник GeoNames, CC BY 4.0, geonames.org.
 Папка places рядом с EXE содержит обязательный локальный справочник и лицензию.
+Раздел «Места» показывает внизу фото с координатами в видимой области карты. Фильтры действуют вместе.
+Обзорная карта включает города, реки и озёра. Данные Natural Earth из тега v5.1.2, общественное достояние: https://www.naturalearthdata.com/about/terms-of-use/
+Подробная локальная карта Санкт-Петербурга и окрестностей основана на данных © OpenStreetMap contributors (ODbL 1.0, https://www.openstreetmap.org/copyright и https://opendatacommons.org/licenses/odbl/1-0/). Исходные запросы и подготовка набора описаны в docs/places-implementation.md проекта.
+Подложка улиц OpenStreetMap включается отдельно. При включении поставщику видна область карты в виде номеров тайлов.
+В «Местах» подробная карта рядом с видимыми GPS-снимками скачивается автоматически и доступна без сети после загрузки. Установленные карты занимают отдельное место на диске. Автозагрузку можно отключить в «Места → Офлайн-карты». Там же доступны ручная загрузка, размер и папка хранения. Региональные данные © OpenStreetMap contributors и VersaTiles (Shortbread, ODbL 1.0, https://download.versatiles.org/).
 Видео: MP4, MOV, M4V, MKV из подключённых папок; для существующих источников нажмите «Обновить видео» в разделе «Видео».
 Ролики хранятся в отдельном каталоге и не участвуют в анализе фотографий, лиц, стопок и Smart-папок.
 Доступны даты из метаданных, постеры, длительность, размер, фильтры, избранное и встроенный плеер.
-При отказе WebView2 Photo Roll пробует воспроизвести исходник через libmpv, если установлен локальный пробный движок из папки video-native. При отказе обоих способов используется локальный поток FFmpeg. В меню плеера есть системное открытие.
+При отказе WebView2 Photo Roll пробует воспроизвести исходник через libmpv, если в комплекте есть папка video-native. При отказе обоих способов используется локальный поток FFmpeg. В меню плеера есть системное открытие.
 Пробел — пауза, стрелки — 5 секунд. Для полного экрана используйте кнопку на контрастной панели.
 Неизвестные метаданные не заменяются датами файлов. Постеры берутся из Windows Shell, Media Foundation или комплектного FFmpeg.
 FFmpeg LGPL v3: video-codec/LICENSE-FFmpeg-LGPL-3.0.txt. Сборка BtbN n8.1.3-34-ga35157abb9-20261110; исходники и конфигурация: https://github.com/BtbN/FFmpeg-Builds и https://ffmpeg.org/download.html.
@@ -101,8 +106,12 @@ FFmpeg LGPL v3: video-codec/LICENSE-FFmpeg-LGPL-3.0.txt. Сборка BtbN n8.1.
 Требования системы: Windows 10/11 x64 и Microsoft Edge WebView2 Runtime.
 WebView2 — системная зависимость Tauri; эта переносная сборка не включает его установщик.
 VC runtime включён рядом с EXE. Лицензии моделей и ONNX Runtime — в face-assets; VC — в LICENSE-vc-runtime.txt.
-Это переносная сборка прототипа, не подписанный установщик.
+Это переносимая версия. Распакуйте весь ZIP в одну папку.
 '@ | Set-Content -LiteralPath (Join-Path $output 'README.txt') -Encoding utf8
+Get-Content -Raw -LiteralPath (Join-Path $projectDirectory 'src/assets/leaflet-LICENSE.txt') |
+    Add-Content -LiteralPath (Join-Path $output 'README.txt') -Encoding utf8
+Get-Content -Raw -LiteralPath (Join-Path $projectDirectory 'src/assets/offline-map-LICENSES.txt') |
+    Add-Content -LiteralPath (Join-Path $output 'README.txt') -Encoding utf8
 $rawFiles = @(Get-ChildItem -LiteralPath $output -Recurse -File | Where-Object Name -ne 'distribution-manifest.json')
 $files = @($rawFiles | ForEach-Object { [PSCustomObject]@{path=$_.FullName.Substring($output.Length).TrimStart([char]92);bytes=$_.Length;sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()} })
 $totalBytes = [long](($rawFiles | Measure-Object -Property Length -Sum).Sum)

@@ -15,6 +15,9 @@ mod video_native;
 mod albums;
 mod events;
 mod pins;
+mod places;
+mod offline_archive;
+mod offline_maps;
 mod duplicates;
 mod updates;
 mod support;
@@ -29,7 +32,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc,
+        Arc, Mutex,
     },
 };
 use tauri::{Emitter, Manager, State};
@@ -37,6 +40,7 @@ use tauri_plugin_dialog::DialogExt;
 
 struct AppState {
     database: PathBuf,
+    catalog_session: Arc<Mutex<Option<rusqlite::Connection>>>,
     default_data_directory: PathBuf,
     cache: PathBuf,
     identities: PathBuf,
@@ -439,6 +443,7 @@ fn scan_status(state: State<'_, AppState>) -> scan_job::Status {
 }
 #[tauri::command]
 fn start_scan_job(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     paths: Vec<String>,
     mode: String,
@@ -453,22 +458,15 @@ fn start_scan_job(
             mode,
             use_cache,
             state.faces.clone(),
+            move |job_id| {
+                let _ = app.emit("scan-catalog-updated", job_id);
+            },
         )
         .map_err(error)
 }
 #[tauri::command]
-fn start_scan(state: State<'_, AppState>, root: String) -> Result<scan_job::Status, String> {
-    state
-        .scan
-        .start(
-            state.database.clone(),
-            state.cache.clone(),
-            vec![root],
-            "discover".into(),
-            true,
-            state.faces.clone(),
-        )
-        .map_err(error)
+fn start_scan(app: tauri::AppHandle, state: State<'_, AppState>, root: String) -> Result<scan_job::Status, String> {
+    start_scan_job(app, state, vec![root], "discover".into(), true)
 }
 #[tauri::command]
 fn control_scan(
@@ -663,6 +661,7 @@ async fn reset_catalog_data(
     let cache = state.cache.clone();
     let database = state.database.clone();
     let identities = state.identities.clone();
+    let catalog_session = Arc::clone(&state.catalog_session);
 
     tauri::async_runtime::spawn_blocking(move || {
         let _duplicate_edit = duplicate_edit;
@@ -670,7 +669,10 @@ async fn reset_catalog_data(
         let _thumb_permits = thumb_permits;
         let _viewer_permits = viewer_permits;
         let _faces_permits = faces_permits;
+        let mut session = catalog_session.lock().map_err(error)?;
+        drop(session.take());
         storage::reset_data(&data, &cache, &database, &identities).map_err(error)?;
+        *session = Some(catalog::open_catalog_session(&database).map_err(error)?);
         storage::calculate_storage_usage(&data, &cache).map_err(error)
     })
     .await
@@ -739,8 +741,10 @@ fn main() {
                 Err(error) => return Err(error.into()),
             };
             app.manage(library_lock);
+            app.manage(offline_maps::OfflineMaps::new(data.join("offline-maps")));
             let database = data.join("catalog.sqlite");
-            catalog::ensure_catalog(&database).map_err(|e| std::io::Error::other(e.to_string()))?;
+            let catalog_session = catalog::open_catalog_session(&database)
+                .map_err(|e| std::io::Error::other(e.to_string()))?;
             let identities = data.join("faces.sqlite");
             drop(
                 photobase_faces::people::PeopleStore::open(&identities, &database)
@@ -768,6 +772,7 @@ fn main() {
             let faces_permits = 2u32;
             app.manage(AppState {
                 database,
+                catalog_session: Arc::new(Mutex::new(Some(catalog_session))),
                 default_data_directory: app.path().app_local_data_dir()?,
                 cache: data.join("thumbnails"),
                 identities,
@@ -825,6 +830,19 @@ fn main() {
             startup,
             photos,
             gallery_groups,
+            places::places_viewport,
+            places::places_extent,
+            places::places_search,
+            places::places_tile,
+            places::places_clear_tiles,
+            places::places_open_external,
+            offline_maps::offline_regions,
+            offline_maps::offline_suggestions,
+            offline_maps::offline_status,
+            offline_maps::offline_start,
+            offline_maps::offline_cancel,
+            offline_maps::offline_tile,
+            offline_maps::offline_remove,
             memory_days,
             gallery_options,
             stack_batch,

@@ -31,7 +31,7 @@ fn mailto(draft: &SupportDraft) -> String {
     format!("mailto:{}?subject={subject}&body={body}", draft.email)
 }
 
-fn open_destination(destination: &str) -> Result<(), ()> {
+pub(crate) fn open_destination(destination: &str) -> Result<(), ()> {
     let wide: Vec<u16> = destination.encode_utf16().chain([0]).collect();
     let result = unsafe {
         ShellExecuteW(

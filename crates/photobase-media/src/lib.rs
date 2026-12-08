@@ -74,7 +74,7 @@ fn coordinate(exif: &exif::Exif, value_tag: exif::Tag, reference_tag: exif::Tag)
         .then_some(value)
         .filter(|v| v.abs() <= bound)
 }
-fn exif_details(path: &Path) -> PhotoDetails {
+fn exif_details(path: &Path, io: &mut u128) -> PhotoDetails {
     let mut details = PhotoDetails {
         width: 0,
         height: 0,
@@ -86,7 +86,8 @@ fn exif_details(path: &Path) -> PhotoDetails {
         orientation: 1,
     };
     if let Ok(file) = File::open(path) {
-        if let Ok(exif) = exif::Reader::new().read_from_container(&mut BufReader::new(file)) {
+        let reader = profile::file_io(file, io);
+        if let Ok(exif) = exif::Reader::new().read_from_container(&mut BufReader::new(reader)) {
             details.make = text(&exif, exif::Tag::Make);
             details.model = text(&exif, exif::Tag::Model);
             details.orientation = exif
@@ -104,7 +105,7 @@ fn exif_details(path: &Path) -> PhotoDetails {
     details
 }
 fn decode_jpeg(reader: impl Read, edge: u32, details: &mut PhotoDetails) -> Result<DynamicImage> {
-    let mut decoder = jpeg_decoder::Decoder::new(BufReader::new(reader));
+    let mut decoder = jpeg_decoder::Decoder::new(reader);
     decoder.set_max_decoding_buffer_size(128 * 1024 * 1024);
     decoder.read_info()?;
     let original = decoder.info().ok_or("JPEG has no dimensions")?;
@@ -288,19 +289,48 @@ fn decode_standard(
     Ok(decoded)
 }
 
-fn decode(path: &Path, edge: u32, details: &mut PhotoDetails) -> Result<DynamicImage> {
+fn decode_photo_jpeg(
+    path: &Path,
+    bytes: u64,
+    edge: u32,
+    details: &mut PhotoDetails,
+    io: &mut u128,
+) -> Result<DynamicImage> {
+    let mut file = profile::file_io(File::open(path)?, io);
+    const MAX_BUFFERED_JPEG: u64 = 8 * 1024 * 1024;
+    if edge == 512 && bytes <= MAX_BUFFERED_JPEG {
+        // The entropy decoder reads many individual bytes. A slice removes the
+        // BufReader fast-path overhead while using the same JPEG decoder.
+        let mut encoded = Vec::with_capacity(bytes as usize);
+        if (&mut file).take(bytes).read_to_end(&mut encoded).is_ok() {
+            return decode_jpeg(encoded.as_slice(), edge, details);
+        }
+        // A read past the JPEG end marker can fail even when streaming succeeds.
+        file.rewind()?;
+    }
+    decode_jpeg(BufReader::new(file), edge, details)
+}
+
+fn decode(
+    path: &Path,
+    bytes: u64,
+    edge: u32,
+    details: &mut PhotoDetails,
+    timing: &mut profile::Timer,
+) -> Result<DynamicImage> {
     let jpeg = path
         .extension()
         .and_then(|s| s.to_str())
         .is_some_and(|s| s.eq_ignore_ascii_case("jpg") || s.eq_ignore_ascii_case("jpeg"));
+    let mut io = 0;
     let mut decoded = if raw::is_raw(path) {
         let info = raw::inspect(path)?;
         *details = info.details;
         let mut file = File::open(path)?;
         file.seek(SeekFrom::Start(info.jpeg.offset))?;
-        decode_jpeg(file.take(info.jpeg.length), edge, details)?
+        decode_jpeg(BufReader::new(file.take(info.jpeg.length)), edge, details)?
     } else if jpeg {
-        match decode_jpeg(File::open(path)?, edge, details) {
+        match decode_photo_jpeg(path, bytes, edge, details, &mut io) {
             Ok(decoded) => decoded,
             Err(jpeg_error) => {
                 // A byte-identical copy can have a different filename extension.
@@ -318,6 +348,8 @@ fn decode(path: &Path, edge: u32, details: &mut PhotoDetails) -> Result<DynamicI
     } else {
         decode_standard(ImageReader::open(path)?.with_guessed_format()?, details)?
     };
+    timing.io("decode_read", io);
+    timing.begin("orient_resize");
     let orientation = image::metadata::Orientation::from_exif(details.orientation as u8)
         .unwrap_or(image::metadata::Orientation::NoTransforms);
     decoded.apply_orientation(orientation);
@@ -335,7 +367,9 @@ pub fn preview(database: &Path, cache: &Path, id: i64, edge: u32) -> Result<Prev
         return Err("Invalid preview size".into());
     }
     let mut result = render_preview(database, cache, id, edge)?;
-    if edge == 512 {
+    // The catalog cannot assign a capture day without a capture timestamp.
+    // Avoid another catalog lookup for photos that cannot join a burst.
+    if edge == 512 && result.details.taken_at.is_some() {
         result.stack_changed = bursts::analyze_one(database, cache, id)?;
     }
     Ok(result)
@@ -364,9 +398,15 @@ pub fn decode_image(database: &Path, id: i64, edge: u32) -> Result<(DynamicImage
             orientation: 1,
         }
     } else {
-        exif_details(&photo.path)
+        exif_details(&photo.path, &mut 0)
     };
-    let decoded = decode(&photo.path, edge, &mut details)?;
+    let decoded = decode(
+        &photo.path,
+        metadata.len(),
+        edge,
+        &mut details,
+        &mut profile::Timer::silent(),
+    )?;
     let current = fs::metadata(&photo.path)?;
     if current.len() != metadata.len() || current.modified()? != metadata.modified()? {
         return Err("Файл изменился во время чтения. Обновите папку.".into());
@@ -445,7 +485,7 @@ pub fn refresh_preview(database: &Path, cache: &Path, id: i64, edge: u32) -> Res
         return Err("Invalid preview size".into());
     }
     let mut result = render_preview_with_cache(database, cache, id, edge, false)?;
-    if edge == 512 {
+    if edge == 512 && result.details.taken_at.is_some() {
         result.stack_changed = bursts::analyze_one(database, cache, id)?;
     }
     Ok(result)
@@ -462,6 +502,7 @@ fn render_preview_with_cache(
 ) -> Result<Preview> {
     let mut timing = profile::Timer::new(id);
     let photo = get_photo(database, id)?;
+    timing.begin("source_cache_stat");
     let metadata = fs::metadata(&photo.path)?;
     let modified = match metadata.modified()?.duration_since(UNIX_EPOCH) {
         Ok(duration) => duration.as_nanos().to_string(),
@@ -489,6 +530,7 @@ fn render_preview_with_cache(
     }
     // kamadak-exif's TIFF container path reads the entire source. RAW uses seek-based metadata.
     timing.begin("exif");
+    let mut io = 0;
     let mut details = if raw::is_raw(&photo.path) || is_heic(&photo.path) {
         PhotoDetails {
             width: 0,
@@ -501,17 +543,19 @@ fn render_preview_with_cache(
             orientation: 1,
         }
     } else {
-        exif_details(&photo.path)
+        exif_details(&photo.path, &mut io)
     };
+    timing.io("exif_read", io);
     timing.begin("decode");
-    let decoded = decode(&photo.path, edge, &mut details)?;
-    timing.begin("encode_write");
+    let decoded = decode(&photo.path, metadata.len(), edge, &mut details, &mut timing)?;
+    timing.begin("source_recheck");
     let current = fs::metadata(&photo.path)?;
     if current.len() != metadata.len() || current.modified()? != metadata.modified()? {
         return Err("Файл изменился во время чтения. Обновите папку.".into());
     }
     // Foreground and background may request the same uncached photo concurrently.
     // Every writer owns a unique temporary file and publishes a complete JPEG atomically.
+    timing.begin("cache_create");
     static NEXT_WRITE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let (temporary, file) = loop {
         let sequence = NEXT_WRITE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -529,10 +573,17 @@ fn render_preview_with_cache(
         }
     }
     let cleanup = Temporary(temporary);
-    let mut writer = BufWriter::new(file);
+    let mut io = 0;
+    let mut writer = BufWriter::new(profile::file_io(file, &mut io));
+    timing.begin("encode");
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, 85).encode_image(&decoded)?;
+    let encode_io = writer.get_ref().micros();
+    timing.io("encode_write", encode_io);
+    timing.begin("cache_flush");
     writer.flush()?;
     drop(writer);
+    timing.io("flush_write", io - encode_io);
+    timing.begin("source_recheck_after_write");
     let current = fs::metadata(&photo.path)?;
     if current.len() != metadata.len() || current.modified()? != metadata.modified()? {
         return Err("Файл изменился во время подготовки превью. Обновите папку.".into());

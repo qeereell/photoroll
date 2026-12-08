@@ -24,6 +24,36 @@ pub struct Place {
     pub distance: f64,
 }
 
+#[derive(serde::Serialize)]
+pub struct City {
+    name: String,
+    country: String,
+    latitude: f64,
+    longitude: f64,
+}
+
+pub fn search(text: &str) -> Result<Vec<City>> {
+    let text: String = text.trim().to_lowercase().chars().take(100).collect();
+    if text.chars().count() < 2 {
+        return Ok(Vec::new());
+    }
+    let db = open()?;
+    let mut statement = db.prepare(
+        "SELECT name,country,lat,lon FROM cities WHERE instr(search,?1)>0
+         ORDER BY CASE WHEN lower(name)=?1 OR instr(search,?1||' ')=1 AND instr(?1,' ')=0
+                       THEN 0 WHEN instr(search,' '||?1||' ')>0 THEN 1 ELSE 2 END,
+                  instr(search,?1),length(name),id
+         LIMIT 12",
+    )?;
+    let rows = statement.query_map([text], |r| Ok(City {
+        name: r.get(0)?,
+        country: r.get(1)?,
+        latitude: r.get(2)?,
+        longitude: r.get(3)?,
+    }))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 pub fn nearest(db: &Connection, lat: f64, lon: f64) -> Result<Option<Place>> {
     if !lat.is_finite() || !lon.is_finite() || lat.abs() > 90. || lon.abs() > 180. {
         return Ok(None);

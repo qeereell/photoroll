@@ -1,6 +1,7 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {useVirtualizer} from '@tanstack/react-virtual';
 import {ChevronDown,ChevronUp,Heart,ImageOff,Layers,RotateCcw} from 'lucide-react';
+import {useThumbnail} from './useThumbnail';
 import StackPanel from './StackPanel';
 import './stacks.css';
 import './portraits.css';
@@ -8,41 +9,8 @@ import {api,assetUrl,fileName,readableError} from './api';
 import type {Photo,Query,Preview,DayGroup} from './api';
 
 const PAGE=100;
-// Retain only a small working set of decoded URLs; originals are never put here.
-const previews=new Map<string,Preview>();
-
-type ThumbnailJob={cancelled:boolean;run:()=>Promise<void>};
-const thumbnailJobs:ThumbnailJob[]=[];
-let runningThumbnails=0;
-function drainThumbnails(){
-  while(runningThumbnails<2&&thumbnailJobs.length){
-    const job=thumbnailJobs.shift()!;if(job.cancelled)continue;
-    runningThumbnails++;
-    void job.run().finally(()=>{runningThumbnails--;drainThumbnails();});
-  }
-}
-
 export function Tile({photo,onOpen,onFavorite,selected=false,selecting=false,onSelect}:{photo:Photo;onOpen:(p:Photo)=>void;onFavorite:(p:Photo)=>void;selected?:boolean;selecting?:boolean;onSelect?:(p:Photo,e:React.MouseEvent)=>void}) {
-  const key=`${photo.id}:${photo.content_revision}`;
-  const [result,setResult]=useState<Preview|null>(()=>previews.get(key)||null);
-  const [failure,setFailure]=useState('');
-  const [retry,setRetry]=useState(0);
-  useEffect(()=> {
-    let active=true;
-    const cached=previews.get(key);
-    if(cached){setResult(cached);return;}
-    setResult(null);setFailure('');
-    const job:ThumbnailJob={cancelled:false,run:async()=>{
-      try{
-        const value=await api.preview(photo.id,512);
-        previews.set(key,value);
-        if(previews.size>400)previews.delete(previews.keys().next().value!);
-        if(active)setResult(value);
-      }catch(error){if(active)setFailure(readableError(error));}
-    }};
-    thumbnailJobs.push(job);drainThumbnails();
-    return()=>{active=false;job.cancelled=true;};
-  },[key,photo.id,retry]);
+  const {result,failure,retry}=useThumbnail(photo);
   return <div className="photo-tile">
     <button type="button" className={`photo-open ${selected?'is-selected':''}`} onClick={e=>{if(onSelect&&(selecting||e.ctrlKey||e.metaKey||e.shiftKey)){onSelect(photo,e);return;}onOpen({...photo,details:result?.details||photo.details});}} aria-label={`${selecting?'Выбрать':'Открыть'} ${fileName(photo.path)}`} aria-description={photo.portrait_other_id?'Портрет':undefined} aria-pressed={selecting?selected:undefined}>
       {result?<img src={assetUrl(result.path)} alt="" width="512" height="384" draggable={false}/>:<span className={`photo-placeholder ${failure?'has-error':''}`}>
@@ -52,7 +20,7 @@ export function Tile({photo,onOpen,onFavorite,selected=false,selecting=false,onS
     {photo.portrait_other_id&&<span className="portrait-badge" aria-hidden="true">Портрет</span>}
     {selecting&&<label className="photo-select"><input type="checkbox" aria-label={`Выбрать ${fileName(photo.path)}`} checked={selected} onChange={e=>onSelect?.(photo,e.nativeEvent as unknown as React.MouseEvent)}/><span className="sr-only">{selected?'Выбрано':'Не выбрано'}</span></label>}
     <button type="button" className={`tile-favorite ${photo.favorite?'is-favorite':''}`} aria-pressed={photo.favorite} aria-label={photo.favorite?'Убрать из избранного':'Добавить в избранное'} onClick={()=>onFavorite(photo)}><Heart size={20} fill={photo.favorite?'currentColor':'none'}/></button>
-    {failure&&<button type="button" className="thumbnail-retry" title={failure} aria-label={`Повторить создание миниатюры ${fileName(photo.path)}`} onClick={()=>setRetry(n=>n+1)}><RotateCcw size={16}/></button>}
+    {failure&&<button type="button" className="thumbnail-retry" title={failure} aria-label={`Повторить создание миниатюры ${fileName(photo.path)}`} onClick={retry}><RotateCcw size={16}/></button>}
   </div>;
 }
 

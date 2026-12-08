@@ -145,6 +145,7 @@ impl Job {
         mode: String,
         use_cache: bool,
         faces: Arc<Queue>,
+        on_catalog_updated: impl Fn(u64) + Send + 'static,
     ) -> Result<Status> {
         let _gate = self.gate.try_lock()
             .map_err(|_| "Дождитесь окончания операции с каталогом.")?;
@@ -175,6 +176,7 @@ impl Job {
             ..Default::default()
         };
         let initial = self.status();
+        let job_id = initial.id;
         let status = self.status.clone();
         let cancelled = self.cancelled.clone();
         let worker = std::thread::spawn(move || {
@@ -185,6 +187,9 @@ impl Job {
                         return Ok(());
                     }
                     let report = scan_folder(&PathBuf::from(path), &database, &control, |_| {})?;
+                    // This root's discovery transactions are committed. Let the
+                    // gallery request current revisions while media work continues.
+                    on_catalog_updated(job_id);
                     let mut s = status.lock().unwrap();
                     s.errors += report.errors;
                     for issue in report.issues.into_iter().take(5) {

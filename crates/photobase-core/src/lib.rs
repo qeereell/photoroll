@@ -10,6 +10,7 @@ use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub mod catalog;
+mod catalog_trace;
 pub mod albums;
 pub mod events;
 pub mod pins;
@@ -189,7 +190,7 @@ fn initialize(connection: &Connection) -> Result<()> {
     videos::initialize(connection)?;
     portraits::migrate(connection)?;
     if version == 4 {
-        return Ok(());
+        return catalog::places::migrate(connection);
     }
     if version == 3 {
         if let Some(path) = connection.path() {
@@ -198,7 +199,8 @@ fn initialize(connection: &Connection) -> Result<()> {
                 connection.execute("VACUUM INTO ?1", [backup.to_string_lossy().as_ref()])?;
             }
         }
-        return stacks::migrate(connection);
+        stacks::migrate(connection)?;
+        return catalog::places::migrate(connection);
     }
     if version == 2 {
         // Snapshot includes committed WAL pages. Never overwrite an earlier copy.
@@ -209,7 +211,8 @@ fn initialize(connection: &Connection) -> Result<()> {
             }
         }
         gallery_schema::migrate(connection)?;
-        return stacks::migrate(connection);
+        stacks::migrate(connection)?;
+        return catalog::places::migrate(connection);
     }
     connection.execute_batch(
         "BEGIN IMMEDIATE;
@@ -260,7 +263,8 @@ fn initialize(connection: &Connection) -> Result<()> {
     )?;
     gallery_schema::migrate(connection)?;
     stacks::migrate(connection)?;
-    screenshots::migrate(connection)
+    screenshots::migrate(connection)?;
+    catalog::places::migrate(connection)
 }
 
 fn record_file(
@@ -269,6 +273,7 @@ fn record_file(
     report: &mut ScanReport,
     path: &Path,
     metadata: &Metadata,
+    trace: &mut catalog_trace::CatalogTrace,
 ) -> Result<()> {
     if videos::is_video(path) {
         return videos::record(connection, root_id, report, path, metadata);
@@ -288,12 +293,15 @@ fn record_file(
         }
     };
     let size = i64::try_from(metadata.len())?;
+    let read = trace.now();
     let existing: Option<(i64, i64, String)> = connection
         .prepare_cached("SELECT id, size_bytes, modified_ns FROM photos WHERE path = ?1")?
         .query_row([path_text], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         })
         .optional()?;
+    trace.record("read-photo", read);
+    let write = trace.now();
     let photo_id = match existing {
         Some((id, old_size, old_modified)) => {
             if size == old_size && modified == old_modified {
@@ -321,6 +329,7 @@ fn record_file(
         "INSERT INTO root_files(root_id, photo_id, seen_scan_id, available) VALUES (?1, ?2, ?3, 1)
          ON CONFLICT(root_id, photo_id) DO UPDATE SET seen_scan_id = excluded.seen_scan_id, available = 1",
     )?.execute(params![root_id, photo_id, report.scan_id])?;
+    trace.record("write-photo", write);
     report.candidate_bytes += metadata.len();
     Ok(())
 }
@@ -334,6 +343,8 @@ pub fn scan_folder(
     control: &ScanControl,
     mut on_progress: impl FnMut(&ScanReport),
 ) -> Result<ScanReport> {
+    let mut trace = catalog_trace::CatalogTrace::new("scan");
+    let preparation = trace.now();
     let started = Instant::now();
     let root = fs::canonicalize(root)?;
     if !root.is_dir() {
@@ -376,27 +387,28 @@ pub fn scan_folder(
         .open(database.with_extension("scan.lock"))?;
     lock.try_lock()
         .map_err(|error| format!("Another scan is using this catalog: {error}"))?;
-    let mut connection = Connection::open(&database)?;
+    trace.record("prepare", preparation);
+    let mut connection = trace.time("open", || Connection::open(&database))?;
     connection.busy_timeout(Duration::from_secs(5))?;
-    initialize(&connection)?;
-    connection.execute(
+    trace.time("initialize", || initialize(&connection))?;
+    trace.time("register-root", || connection.execute(
         "INSERT OR IGNORE INTO roots(path) VALUES (?1)",
         [root.to_str().unwrap()],
-    )?;
-    let root_id: i64 = connection.query_row(
+    ))?;
+    let root_id: i64 = trace.time("read-root", || connection.query_row(
         "SELECT id FROM roots WHERE path = ?1",
         [root.to_str().unwrap()],
         |row| row.get(0),
-    )?;
+    ))?;
     // Holding the catalog lock proves that older running scans have no live writer.
-    connection.execute(
+    trace.time("recover-scans", || connection.execute(
         "UPDATE scans SET status = 'interrupted', finished_ms = ?1 WHERE status = 'running'",
         [timestamp_ms()],
-    )?;
-    connection.execute(
+    ))?;
+    trace.time("register-scan", || connection.execute(
         "INSERT INTO scans(root_id, started_ms, status) VALUES (?1, ?2, 'running')",
         params![root_id, timestamp_ms()],
-    )?;
+    ))?;
     let mut report = ScanReport {
         schema_version: 1,
         root,
@@ -424,6 +436,7 @@ pub fn scan_folder(
         control,
         started,
         &mut on_progress,
+        &mut trace,
     );
     if let Err(error) = result {
         let _ = connection.execute_batch("ROLLBACK");
@@ -445,6 +458,7 @@ fn walk(
     control: &ScanControl,
     started: Instant,
     on_progress: &mut impl FnMut(&ScanReport),
+    trace: &mut catalog_trace::CatalogTrace,
 ) -> Result<()> {
     let mut in_transaction = false;
     let mut pending = vec![report.root.clone()];
@@ -452,11 +466,11 @@ fn walk(
     let mut since_commit: u64 = 0;
     let mut cancelled = false;
 
-    let checkpoint = |conn: &Connection, in_tx: &mut bool, sc: &mut u64| -> Result<bool> {
+    let checkpoint = |conn: &Connection, in_tx: &mut bool, sc: &mut u64, trace: &mut catalog_trace::CatalogTrace| -> Result<bool> {
         let mut pause_err = None;
         let continue_scan = control.checkpoint_with_pause_hook(|| {
             if *in_tx {
-                if let Err(e) = conn.execute_batch("COMMIT") {
+                if let Err(e) = trace.time("commit-pause", || conn.execute_batch("COMMIT")) {
                     pause_err = Some(e);
                 }
                 *in_tx = false;
@@ -469,8 +483,9 @@ fn walk(
         Ok(continue_scan)
     };
 
+    let walk = trace.now();
     'directories: while let Some(directory) = pending.pop() {
-        if !checkpoint(connection, &mut in_transaction, &mut since_commit)? {
+        if !checkpoint(connection, &mut in_transaction, &mut since_commit, trace)? {
             cancelled = true;
             break;
         }
@@ -483,7 +498,7 @@ fn walk(
         };
         report.directories += 1;
         for entry in entries {
-            if !checkpoint(connection, &mut in_transaction, &mut since_commit)? {
+            if !checkpoint(connection, &mut in_transaction, &mut since_commit, trace)? {
                 cancelled = true;
                 break 'directories;
             }
@@ -536,21 +551,25 @@ fn walk(
             }
             report.candidates += 1;
             if !in_transaction {
-                connection.execute_batch("BEGIN")?;
+                // Reserve the writer before record_file reads the current
+                // revision. A concurrent metadata commit can otherwise
+                // invalidate that read snapshot before the first write.
+                trace.time("writer", || connection.execute_batch("BEGIN IMMEDIATE"))?;
                 in_transaction = true;
             }
-            record_file(connection, root_id, report, &path, &metadata)?;
+            record_file(connection, root_id, report, &path, &metadata, trace)?;
             since_commit += 1;
             if since_commit >= BATCH_SIZE {
-                connection.execute_batch("COMMIT")?;
+                trace.time("commit-catalog", || connection.execute_batch("COMMIT"))?;
                 in_transaction = false;
                 since_commit = 0;
             }
         }
     }
     if in_transaction {
-        connection.execute_batch("COMMIT")?;
+        trace.time("commit-catalog", || connection.execute_batch("COMMIT"))?;
     }
+    trace.record("walk-total", walk);
     report.status = if cancelled {
         "cancelled"
     } else if report.errors > 0 {
@@ -561,7 +580,8 @@ fn walk(
     .into();
     // Only a complete traversal is evidence of absence. Cancellation/read errors
     // preserve previous availability and all user information.
-    connection.execute_batch("BEGIN")?;
+    trace.time("writer-finalize", || connection.execute_batch("BEGIN IMMEDIATE"))?;
+    let write = trace.now();
     if report.status == "completed" {
         report.missing_memberships = connection.execute(
             "UPDATE root_files SET available = 0 WHERE root_id = ?1 AND seen_scan_id != ?2 AND available = 1",
@@ -576,6 +596,7 @@ fn walk(
         "UPDATE scans SET status = ?1, finished_ms = ?2 WHERE id = ?3",
         params![report.status, timestamp_ms(), report.scan_id],
     )?;
-    connection.execute_batch("COMMIT")?;
+    trace.record("write-finalize", write);
+    trace.time("commit-finalize", || connection.execute_batch("COMMIT"))?;
     Ok(())
 }

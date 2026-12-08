@@ -70,23 +70,28 @@ pub struct Batch {
     pub unavailable: u32,
 }
 pub fn analyze_one(database: &Path, cache: &Path, id: i64) -> Result<bool> {
+    let mut timing = crate::profile::Timer::stack(id);
     let photo = catalog::get_photo(database, id)?;
     if photo.capture_day.is_none() || stacks::has_feature(&stacks::open(database)?, &photo)? {
         return Ok(false);
     }
     let file = cache.join(format!("v2-{id}-{}-512.jpg", photo.content_revision));
+    timing.begin("stack_decode");
     let mut reader = ImageReader::open(file)?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(8 * 1024 * 1024);
     limits.max_image_width = Some(512);
     limits.max_image_height = Some(512);
     reader.limits(limits);
-    let feature = feature(&reader.decode()?).unwrap_or(stacks::Feature {
+    let image = reader.decode()?;
+    timing.begin("stack_feature");
+    let feature = feature(&image).unwrap_or(stacks::Feature {
         hash: 0,
         pixels: vec![],
         quality: 0.,
         aspect: 1.,
     });
+    timing.begin("stack_record_sql");
     stacks::record(database, &photo, &feature)
 }
 pub fn batch(database: &Path, cache: &Path, after: i64) -> Result<Batch> {
