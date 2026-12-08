@@ -1,0 +1,26 @@
+Photo Roll libmpv preview, Windows x64
+
+Binary: unmodified libmpv-2.dll, zhongfly/mpv-winbuild LGPL x86_64 build.
+Release: https://github.com/zhongfly/mpv-winbuild/releases/tag/2026-12-07-afd386480c
+Archive: mpv-dev-lgpl-x86_64-20261207-git-afd386480c.7z
+Archive SHA-256: 9be6211ccbe3eb44a1debcfe88de46f02976b142b152a0c661cc42f9b551d6a0
+DLL SHA-256: 25d731c8be2539b2400207d3fa872fd5a36b4d5e9aa930cd2282de1f9c9e16b1
+
+mpv revision: https://github.com/mpv-player/mpv/tree/afd386480c27e8556e9fdef503a9ca82ab754d4f
+FFmpeg revision: https://github.com/FFmpeg/FFmpeg/tree/8f9c584491dd31de0fdeb457f5ff60fdaa3aac9a
+Build workflow and patches: https://github.com/zhongfly/mpv-winbuild/tree/4b2acbd735cb8ed6501fdcd910e152a84221163f
+Build run: https://github.com/zhongfly/mpv-winbuild/actions/runs/47815737477
+
+The verified CI configuration shows mpv gpl=false and FFmpeg LGPL version 3 or later.
+See LICENSE-mpv-LGPL-2.1.txt, COPYRIGHT-mpv.txt and LICENSE-FFmpeg-LGPL-3.0.txt.
+The loader uses the DLL next to this notice and allows replacement of that DLL.
+The build imports vulkan-1.dll even for D3D11 playback. The local trial used the
+installed GPU driver's Windows Vulkan loader. Windows also supplies the other
+runtime imports. Playback falls back if the DLL or its imports cannot load.
+
+Corresponding sources, build scripts and third-party notices for this DLL:
+https://github.com/qeereell/photoroll/releases/download/v0.1.7/Photo-Roll-0.1.7-libmpv-sources.zip
+
+You may replace the DLL with a compatible modified library. You may reverse
+engineer the combined work to debug modifications to the library as permitted
+by the applicable LGPL terms.

@@ -1,8 +1,9 @@
-import {useEffect,useState,useCallback} from 'react';
+import {useEffect,useState} from 'react';
 import {Crop,Monitor,Smartphone,Sparkles,Trash2,RotateCcw,CheckSquare,Square,XCircle,Image} from 'lucide-react';
 import {api,assetUrl,fileName,readableError} from './api';
 import type {ScreenshotItem,ScreenshotPage,CategoryCounts,Photo} from './api';
 import Dialog from './Dialog';
+import {ChoiceLabel,navigateChoices} from './NavigationChoice';
 import './screenshots.css';
 
 interface ScreenshotsProps {
@@ -27,22 +28,21 @@ export default function Screenshots({onOpenPhoto,onUpdateCount,onError,revision}
   const [trashConfirm,setTrashConfirm]=useState<number[]|null>(null);
   const [thumbnails,setThumbnails]=useState<Record<number,string>>({});
 
-  const loadData=useCallback(async(cat:string)=>{
-    setLoading(true);
-    try{
-      const res=await api.screenshotList(cat==='all'?undefined:cat,0,200);
-      setData(res);
-      setSelected(new Set());
-    }catch(err){
-      onError(readableError(err));
-    }finally{
-      setLoading(false);
-    }
-  },[onError]);
-
   useEffect(()=>{
-    loadData(category);
-  },[category,loadData,revision]);
+    let active=true;
+    setLoading(true);
+    api.screenshotList(category==='all'?undefined:category,0,200).then(res=>{
+      if(active){
+        setData(res);
+        setSelected(new Set());
+      }
+    }).catch(err=>{
+      if(active)onError(readableError(err));
+    }).finally(()=>{
+      if(active)setLoading(false);
+    });
+    return ()=>{active=false;};
+  },[category,onError,revision]);
 
   // Preload thumbnails
   useEffect(()=>{
@@ -117,6 +117,12 @@ export default function Screenshots({onOpenPhoto,onUpdateCount,onError,revision}
 
   const counts:CategoryCounts=data.count_by_category;
   const mobileCount=(counts.mobile_ios||0)+(counts.mobile_android||0);
+  const categories=[
+    {key:'all',label:'Все',count:counts.all},
+    {key:'pc_windows',label:'ПК (Windows)',count:counts.pc_windows,Icon:Monitor},
+    {key:'mobile',label:'Смартфоны',count:mobileCount,Icon:Smartphone},
+    {key:'other',label:'Прочие',count:counts.other,Icon:Sparkles},
+  ];
 
   return (
     <div className="screenshots-view">
@@ -126,42 +132,14 @@ export default function Screenshots({onOpenPhoto,onUpdateCount,onError,revision}
           <span className="count-badge">{nf.format(data.total)} снимков</span>
         </div>
 
-        <div className="screenshots-tabs">
-          <button
-            type="button"
-            className={`screenshots-tab ${category==='all'?'active':''}`}
-            onClick={()=>setCategory('all')}
-          >
-            Все
-            <span className="screenshots-tab-badge">{nf.format(counts.all||0)}</span>
-          </button>
-          <button
-            type="button"
-            className={`screenshots-tab ${category==='pc_windows'?'active':''}`}
-            onClick={()=>setCategory('pc_windows')}
-          >
-            <Monitor size={15}/>
-            ПК (Windows)
-            <span className="screenshots-tab-badge">{nf.format(counts.pc_windows||0)}</span>
-          </button>
-          <button
-            type="button"
-            className={`screenshots-tab ${category==='mobile'?'active':''}`}
-            onClick={()=>setCategory('mobile')}
-          >
-            <Smartphone size={15}/>
-            Смартфоны
-            <span className="screenshots-tab-badge">{nf.format(mobileCount)}</span>
-          </button>
-          <button
-            type="button"
-            className={`screenshots-tab ${category==='other'?'active':''}`}
-            onClick={()=>setCategory('other')}
-          >
-            <Sparkles size={15}/>
-            Прочие
-            <span className="screenshots-tab-badge">{nf.format(counts.other||0)}</span>
-          </button>
+        <div className="screenshots-tabs navigation-choices" role="group" aria-label="Категории скриншотов" onKeyDown={navigateChoices}>
+          {categories.map(({key,label,count,Icon})=>(
+            <button type="button" className="screenshots-tab" key={key} aria-pressed={category===key} onClick={()=>setCategory(key)}>
+              {Icon&&<Icon size={15} aria-hidden="true"/>}
+              <ChoiceLabel>{label}</ChoiceLabel>
+              <span className="screenshots-tab-badge">{nf.format(count||0)}</span>
+            </button>
+          ))}
         </div>
 
         <div className="screenshots-actions">

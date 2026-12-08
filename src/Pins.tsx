@@ -53,7 +53,7 @@ export function EventCover({id}:{id:number|null}) {
   return src?<img src={src} alt="" onError={()=>setSrc('')}/>:<CalendarDays aria-hidden="true"/>;
 }
 
-function PinLink({item,onOpen}:{item:PinItem;onOpen:(item:PinItem)=>void}) {
+function PinLink({item,onOpen,current=false}:{item:PinItem;onOpen:(item:PinItem)=>void;current?:boolean}) {
   const ref=useRef<HTMLButtonElement>(null);
   const [visible,setVisible]=useState(false);
   useEffect(()=>{
@@ -65,7 +65,7 @@ function PinLink({item,onOpen}:{item:PinItem;onOpen:(item:PinItem)=>void}) {
     observer.observe(node);
     return ()=>observer.disconnect();
   },[]);
-  return <button ref={ref} type="button" className="pin-link" title={item.name} onClick={()=>onOpen(item)}>
+  return <button ref={ref} type="button" className="pin-link" aria-current={current?'page':undefined} title={item.name} onClick={()=>onOpen(item)}>
     <span className={'pin-image '+item.kind}>{visible&&(item.kind==='event'
       ?<EventCover key={item.image_id} id={item.image_id}/>
       :<FaceImage key={item.portrait_file??item.image_id} faceId={item.image_id} file={item.portrait_file}/>)}</span>
@@ -73,10 +73,10 @@ function PinLink({item,onOpen}:{item:PinItem;onOpen:(item:PinItem)=>void}) {
   </button>;
 }
 
-export function PinSidebar({items,onOpen}:{items:PinItem[];onOpen:(item:PinItem)=>void}) {
+export function PinSidebar({items,onOpen,currentToken}:{items:PinItem[];onOpen:(item:PinItem)=>void;currentToken?:string}) {
   if(!items.length)return null;
   return <section className="pin-sidebar" aria-label="Закреплено"><h2>Закреплено</h2>
-    {items.map(item=><PinLink key={item.token} item={item} onOpen={onOpen}/>)}</section>;
+    {items.map(item=><PinLink key={item.token} item={item} onOpen={onOpen} current={item.token===currentToken}/>)}</section>;
 }
 
 export function PinRow({kind,model,onOpen}:{kind:PinKind;model:PinModel;onOpen:(item:PinItem)=>void}) {

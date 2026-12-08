@@ -223,6 +223,7 @@ mod tests {
     fn photo() -> PhotoItem {
         PhotoItem {
             stack: None,
+            portrait_other_id: None,
             capture_day: None,
             id: 1,
             path: PathBuf::from("C:/photos/лицо.jpg"),

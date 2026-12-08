@@ -1,6 +1,6 @@
 [package]
 name = "photobase-desktop"
-version = "0.1.1"
+version = "0.1.7"
 edition = "2021"
 publish = false
 
@@ -16,17 +16,21 @@ photobase-faces = { path = "../crates/photobase-faces" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+zip = { version = "4.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
 semver = "1"
+percent-encoding = "2"
 tokio = { version = "1", features = ["sync"] }
 
 rusqlite = { version = "0.41", features = ["bundled"] }
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
-windows = { version = "0.62.2", features = ["Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Time", "Win32_Storage_FileSystem", "Win32_Graphics_Gdi", "Win32_Media_MediaFoundation"] }
+windows = { version = "0.62.2", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Time", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_Graphics_Gdi", "Win32_Media_MediaFoundation"] }
 windows-core = "0.62.2"
+libloading = "0.9"
 
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+update-test-source = []
 media-profile = ["photobase-media/media-profile"]

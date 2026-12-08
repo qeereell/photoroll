@@ -1,9 +1,16 @@
+use crate::{
+    update_install::{self as install, Installation},
+    update_package as package,
+};
 use chrono::DateTime;
 use reqwest::{header, redirect, Client, StatusCode};
 use semver::Version;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::io::{BufWriter, Write};
 use std::{cmp::Ordering, time::Duration};
 use tauri::AppHandle;
+use tauri::{ipc::Channel, Manager, State};
 use windows::{core::PCWSTR, Win32::UI::Shell::ShellExecuteW};
 
 const LATEST_URL: &str = "https://api.github.com/repos/qeereell/photoroll/releases/latest";
@@ -16,6 +23,10 @@ pub enum UpdateError {
     Network,
     RateLimited,
     InvalidResponse,
+    AssetUnavailable,
+    InvalidPackage,
+    Disk,
+    Busy,
 }
 
 #[derive(Deserialize)]
@@ -26,6 +37,69 @@ struct GitHubRelease {
     body: Option<String>,
     draft: bool,
     prerelease: bool,
+    #[serde(default)]
+    assets: Vec<Asset>,
+}
+
+#[derive(Deserialize)]
+struct Asset {
+    name: String,
+    browser_download_url: String,
+    size: u64,
+    state: String,
+    digest: Option<String>,
+}
+
+struct Source {
+    latest: String,
+    download: String,
+    fixture: bool,
+}
+
+impl Source {
+    fn current() -> Self {
+        #[cfg(feature = "update-test-source")]
+        if std::env::args_os().any(|arg| arg == "--background-check") {
+            if let Some(port) = std::env::var("PHOTO_ROLL_UPDATE_TEST_PORT")
+                .ok()
+                .and_then(|value| value.parse::<u16>().ok())
+            {
+                return Self {
+                    latest: format!("http://127.0.0.1:{port}/latest"),
+                    download: format!("http://127.0.0.1:{port}/download/"),
+                    fixture: true,
+                };
+            }
+        }
+        Self {
+            latest: LATEST_URL.to_owned(),
+            download: "https://github.com/qeereell/photoroll/releases/download/".to_owned(),
+            fixture: false,
+        }
+    }
+
+    fn asset<'a>(&self, release: &'a GitHubRelease) -> Option<&'a Asset> {
+        let version = release_version(&release.tag_name)?;
+        // The publishable update format uses plain stable version numbers.
+        if release.tag_name != format!("v{version}") || !version.build.is_empty() {
+            return None;
+        }
+        let name = format!("Photo-Roll-{version}-windows-x64.zip");
+        let suffix = format!("{}/{name}", release.tag_name);
+        let expected = format!("https://github.com/qeereell/photoroll/releases/download/{suffix}");
+        let mut matches = release.assets.iter().filter(|asset| asset.name == name);
+        let asset = matches.next()?;
+        (matches.next().is_none()
+            && asset.browser_download_url == expected
+            && asset.state == "uploaded"
+            && (1..=package::MAX_ARCHIVE).contains(&asset.size)
+            && asset
+                .digest
+                .as_deref()
+                .and_then(|value| value.strip_prefix("sha256:"))
+                .is_some_and(package::digest))
+        .then_some(asset)
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -45,6 +119,7 @@ pub enum UpdateCheck {
         tag: String,
         publication_date: String,
         notes: String,
+        installable: bool,
     },
 }
 
@@ -58,9 +133,12 @@ fn release_page(tag: &str) -> Option<String> {
     Some(format!("{RELEASE_PAGE}{}", tag.replace('+', "%2B")))
 }
 
-fn parse_release(reply: &[u8], installed: &Version) -> Result<UpdateCheck, UpdateError> {
+fn describe(
+    release: &GitHubRelease,
+    installed: &Version,
+    installable: bool,
+) -> Result<UpdateCheck, UpdateError> {
     let invalid = UpdateError::InvalidResponse;
-    let release: GitHubRelease = serde_json::from_slice(reply).map_err(|_| invalid)?;
     if release.draft || release.prerelease {
         return Err(invalid);
     }
@@ -85,9 +163,10 @@ fn parse_release(reply: &[u8], installed: &Version) -> Result<UpdateCheck, Updat
 
     Ok(UpdateCheck::Release {
         comparison,
-        tag: release.tag_name,
+        tag: release.tag_name.clone(),
         publication_date,
-        notes: release.body.unwrap_or_default(),
+        notes: release.body.clone().unwrap_or_default(),
+        installable,
     })
 }
 
@@ -110,17 +189,16 @@ fn has_response_body(status: StatusCode, headers: &header::HeaderMap) -> Result<
     }
 }
 
-#[tauri::command]
-pub async fn check_update(app: AppHandle) -> Result<UpdateCheck, UpdateError> {
+async fn latest(source: &Source) -> Result<Option<GitHubRelease>, UpdateError> {
     let client = Client::builder()
-        .https_only(true)
+        .https_only(!source.fixture)
         .redirect(redirect::Policy::none())
         .timeout(Duration::from_secs(8))
         .user_agent("Photo-Roll")
         .build()
         .map_err(|_| UpdateError::Network)?;
     let mut response = client
-        .get(LATEST_URL)
+        .get(&source.latest)
         .header(header::ACCEPT, "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
         .send()
@@ -128,7 +206,7 @@ pub async fn check_update(app: AppHandle) -> Result<UpdateCheck, UpdateError> {
         .map_err(|_| UpdateError::Network)?;
     let status = response.status();
     if !has_response_body(status, response.headers())? {
-        return Ok(UpdateCheck::NoReleases);
+        return Ok(None);
     }
     if response
         .content_length()
@@ -158,7 +236,176 @@ pub async fn check_update(app: AppHandle) -> Result<UpdateCheck, UpdateError> {
             },
         );
     }
-    parse_release(&reply, &app.package_info().version)
+    serde_json::from_slice(&reply)
+        .map(Some)
+        .map_err(|_| UpdateError::InvalidResponse)
+}
+
+#[tauri::command]
+pub async fn check_update(
+    app: AppHandle,
+    installation: State<'_, Installation>,
+) -> Result<UpdateCheck, UpdateError> {
+    let source = Source::current();
+    match latest(&source).await? {
+        Some(release) => describe(
+            &release,
+            &app.package_info().version,
+            install::supported(&installation.exe) && source.asset(&release).is_some(),
+        ),
+        None => Ok(UpdateCheck::NoReleases),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(tag = "stage", rename_all = "snake_case")]
+pub enum Progress {
+    Checking,
+    Downloading { received: u64, total: u64 },
+    Verifying,
+    Preparing,
+    Restarting,
+}
+
+async fn download(
+    source: &Source,
+    tag: &str,
+    asset: &Asset,
+    path: &std::path::Path,
+    progress: &Channel<Progress>,
+) -> Result<(), UpdateError> {
+    let client = Client::builder()
+        .https_only(!source.fixture)
+        .redirect(redirect::Policy::custom(|redirect| {
+            let url = redirect.url();
+            if redirect.previous().len() <= 3
+                && url.scheme() == "https"
+                && url.host_str() == Some("release-assets.githubusercontent.com")
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.port().is_none()
+            {
+                redirect.follow()
+            } else {
+                redirect.error("Unexpected GitHub download redirect")
+            }
+        }))
+        .connect_timeout(Duration::from_secs(8))
+        .read_timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(1800))
+        .user_agent("Photo-Roll")
+        .build()
+        .map_err(|_| UpdateError::Network)?;
+    let mut response = client
+        .get(format!("{}{tag}/{}", source.download, asset.name))
+        .send()
+        .await
+        .map_err(|_| UpdateError::Network)?;
+    if response.status() != StatusCode::OK {
+        return Err(UpdateError::Network);
+    }
+    if response
+        .content_length()
+        .is_some_and(|size| size != asset.size)
+    {
+        return Err(UpdateError::InvalidPackage);
+    }
+
+    let mut file = BufWriter::new(std::fs::File::create(path).map_err(|_| UpdateError::Disk)?);
+    let mut sha = Sha256::new();
+    let mut received = 0u64;
+    let mut last = std::time::Instant::now();
+    let _ = progress.send(Progress::Downloading {
+        received,
+        total: asset.size,
+    });
+    while let Some(chunk) = response.chunk().await.map_err(|_| UpdateError::Network)? {
+        received += chunk.len() as u64;
+        if received > asset.size {
+            return Err(UpdateError::InvalidPackage);
+        }
+        file.write_all(&chunk).map_err(|_| UpdateError::Disk)?;
+        sha.update(&chunk);
+        if last.elapsed() >= Duration::from_millis(200) || received == asset.size {
+            let _ = progress.send(Progress::Downloading {
+                received,
+                total: asset.size,
+            });
+            last = std::time::Instant::now();
+        }
+    }
+    let digest = format!("sha256:{:x}", sha.finalize());
+    if received != asset.size || Some(digest.as_str()) != asset.digest.as_deref() {
+        return Err(UpdateError::InvalidPackage);
+    }
+    file.flush().map_err(|_| UpdateError::Disk)
+}
+
+#[tauri::command]
+pub async fn install_update(
+    app: AppHandle,
+    tag: String,
+    progress: Channel<Progress>,
+) -> Result<(), UpdateError> {
+    let installation = app.state::<Installation>();
+    let _busy = installation
+        .busy
+        .try_lock()
+        .map_err(|_| UpdateError::Busy)?;
+    if !install::supported(&installation.exe) {
+        return Err(UpdateError::AssetUnavailable);
+    }
+    let _ = progress.send(Progress::Checking);
+    let source = Source::current();
+    let installed = app.package_info().version.clone();
+    let release = latest(&source)
+        .await?
+        .ok_or(UpdateError::AssetUnavailable)?;
+    if !matches!(describe(&release, &installed, true)?,
+        UpdateCheck::Release { comparison: ReleaseComparison::UpdateAvailable, tag: latest_tag, .. } if latest_tag == tag)
+    {
+        return Err(UpdateError::AssetUnavailable);
+    }
+    let asset = source
+        .asset(&release)
+        .ok_or(UpdateError::AssetUnavailable)?;
+    let preparation = install::prepare(&installation.root).map_err(|_| UpdateError::Disk)?;
+    let archive = preparation.stage.join("kit/package.zip");
+    let extracted = preparation.stage.join("kit/new");
+    download(&source, &tag, asset, &archive, &progress).await?;
+    let _ = progress.send(Progress::Verifying);
+    let version = tag[1..].to_owned();
+    let background = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let paths = package::unpack(&archive, &extracted, &version).map_err(|error| match error
+            .kind()
+        {
+            std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::StorageFull => {
+                UpdateError::Disk
+            }
+            _ => UpdateError::InvalidPackage,
+        })?;
+        let _ = std::fs::remove_file(archive);
+        let _ = progress.send(Progress::Preparing);
+        install::handoff(
+            &background.state::<Installation>(),
+            preparation,
+            paths,
+            version,
+        )
+        .map_err(|_| UpdateError::Disk)?;
+        let _ = progress.send(Progress::Restarting);
+        Ok(())
+    })
+    .await
+    .map_err(|_| UpdateError::Disk)??;
+    drop(_busy);
+    // Allow WebView2 to paint the restart state before normal Tauri shutdown.
+    tauri::async_runtime::spawn_blocking(move || {
+        std::thread::sleep(Duration::from_millis(350));
+        app.exit(0);
+    });
+    Ok(())
 }
 
 #[tauri::command]
@@ -191,14 +438,15 @@ mod tests {
             "tag_name": tag,
             "html_url": format!("{RELEASE_PAGE}{tag}"),
             "published_at": "2026-12-09T01:00:00+03:00",
-            "body": "Первые строки\n- Пункт\n\n<script>текст</script>\nПоследняя строка",
+            "body": "РџРµСЂРІС‹Рµ СЃС‚СЂРѕРєРё\n- РџСѓРЅРєС‚\n\n<script>С‚РµРєСЃС‚</script>\nРџРѕСЃР»РµРґРЅСЏСЏ СЃС‚СЂРѕРєР°",
             "draft": false,
             "prerelease": false
         })
     }
 
     fn parse(value: Value) -> Result<UpdateCheck, UpdateError> {
-        parse_release(&serde_json::to_vec(&value).unwrap(), &Version::new(0, 1, 1))
+        let release = serde_json::from_value(value).map_err(|_| UpdateError::InvalidResponse)?;
+        describe(&release, &Version::new(0, 1, 1), false)
     }
 
     #[test]
@@ -214,6 +462,7 @@ mod tests {
                 tag: actual_tag,
                 publication_date,
                 notes,
+                ..
             } = parse(fixture.clone()).unwrap()
             else {
                 panic!("release expected")
@@ -289,5 +538,34 @@ mod tests {
             has_response_body(StatusCode::FORBIDDEN, &headers),
             Err(UpdateError::RateLimited)
         );
+    }
+
+    #[test]
+    fn only_accepts_the_uploaded_zip_for_the_exact_stable_tag() {
+        let source = Source::current();
+        let name = "Photo-Roll-0.1.2-windows-x64.zip";
+        let url = format!("https://github.com/qeereell/photoroll/releases/download/v0.1.2/{name}");
+        let asset = json!({
+            "name": name, "browser_download_url": url, "size": 42, "state": "uploaded",
+            "digest": format!("sha256:{}", "a".repeat(64)),
+        });
+        let mut fixture = release("v0.1.2");
+        fixture["assets"] = json!([asset.clone()]);
+        let parsed = |value| serde_json::from_value::<GitHubRelease>(value).unwrap();
+        assert!(source.asset(&parsed(fixture.clone())).is_some());
+
+        for (key, value) in [
+            ("digest", Value::Null),
+            ("state", json!("new")),
+            ("size", json!(package::MAX_ARCHIVE + 1)),
+            ("browser_download_url", json!(url.replace("v0.1.2", "v0.1.3"))),
+            ("browser_download_url", json!(url.replace("qeereell", "unrelated"))),
+        ] {
+            let mut invalid = fixture.clone();
+            invalid["assets"][0][key] = value;
+            assert!(source.asset(&parsed(invalid)).is_none());
+        }
+        fixture["assets"] = json!([asset.clone(), asset]);
+        assert!(source.asset(&parsed(fixture)).is_none());
     }
 }

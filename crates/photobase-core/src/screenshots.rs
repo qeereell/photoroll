@@ -459,6 +459,7 @@ fn build_photo_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<PhotoItem> {
     });
     Ok(PhotoItem {
         stack: None,
+        portrait_other_id: None,
         id: row.get(0)?,
         capture_day: row.get(14)?,
         path: PathBuf::from(row.get::<_, String>(1)?),

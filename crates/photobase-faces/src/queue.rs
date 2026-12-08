@@ -416,6 +416,7 @@ fn run(
             .query_map([cursor], |r| {
                 Ok(PhotoItem {
                     stack: None,
+                    portrait_other_id: None,
                     capture_day: None,
                     id: r.get(0)?,
                     path: PathBuf::from(r.get::<_, String>(1)?),

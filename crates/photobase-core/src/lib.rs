@@ -13,6 +13,7 @@ pub mod catalog;
 pub mod albums;
 pub mod events;
 pub mod pins;
+pub mod portraits;
 mod gallery_schema;
 pub mod geography;
 pub mod screenshots;
@@ -186,6 +187,7 @@ fn initialize(connection: &Connection) -> Result<()> {
         );
     }
     videos::initialize(connection)?;
+    portraits::migrate(connection)?;
     if version == 4 {
         return Ok(());
     }

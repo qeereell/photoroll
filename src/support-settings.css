@@ -1,0 +1,41 @@
+.support-settings:not(:empty) {
+  margin-bottom: 20px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+.support-settings:has(> :only-child:empty) {
+  display: none;
+}
+
+.support-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.support-actions button {
+  min-height: 44px;
+  white-space: normal;
+}
+
+.support-settings p + .support-actions {
+  margin-top: 8px;
+}
+
+.support-settings textarea {
+  width: 100%;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  resize: vertical;
+}
+
+.support-settings textarea:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}

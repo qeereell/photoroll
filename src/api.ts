@@ -1,7 +1,12 @@
 import {invoke,convertFileSrc} from '@tauri-apps/api/core';
 export interface Details {width:number;height:number;taken_at:string|null;make:string|null;model:string|null;latitude:number|null;longitude:number|null;orientation:number}
 export interface StackInfo {id:number;total:number;matching:number;cover_id:number}
-export interface Photo {stack?:StackInfo;id:number;capture_day?:string|null;path:string;size_bytes:number;modified_ns:string;content_revision:number;favorite:boolean;details:Details|null}
+export interface Photo {stack?:StackInfo;portrait_other_id?:number;id:number;capture_day?:string|null;path:string;size_bytes:number;modified_ns:string;content_revision:number;favorite:boolean;details:Details|null}
+export interface Portrait {id:number;preferred_id:number;blurred:Photo|null;sharp:Photo|null}
+type PortraitVersion=Pick<Photo,'id'|'content_revision'>;
+type PortraitChange={action:'link';stack_id:number;blurred:PortraitVersion;sharp:PortraitVersion}
+  |{action:'prefer';pair_id:number;photo_id:number}
+  |{action:'unlink';pair_id:number};
 export interface Root {id:number;path:string;count:number;video_count:number}
 export interface Album {id:number;name:string;cover_id:number|null;photo_count:number}
 export interface PhotoEvent{id:number;name:string;cover_id:number|null;photo_count:number;first_day:string|null;last_day:string|null;places:string[];participants:string[]}
@@ -10,7 +15,7 @@ export interface PinItem {kind:PinKind;token:string;id:number;name:string;image_
 export type PinChange={action:'add';id:number}|{action:'remove';token:string}|{action:'move';token:string;target:string};
 export interface EventPhoto{id:number;path:string;taken_at:string|null}
 export interface MemoryDay {day:string; years:number; count:number; cover_id:number; cover_revision:number}
-export interface Query {capture_day?:string;hide_screenshots?:boolean;screenshot_category?:string;album_id?:number|null;event_id?:number|null;people_epoch?:string|null;root_path?:string|null;group_similar?:boolean;stack_id?:number|null;offset:number;limit:number;search:string;favorite_only:boolean;oldest_first:boolean;root_id:number|null;person_id?:number|null;person_ids?:number[];year?:number|null;month?:number|null;camera?:string|null;place_id?:number|null}
+export interface Query {capture_day?:string;hide_screenshots?:boolean;screenshot_category?:string;album_id?:number|null;event_id?:number|null;people_epoch?:string|null;root_path?:string|null;group_similar?:boolean;collapse_portraits?:boolean;stack_id?:number|null;offset:number;limit:number;search:string;favorite_only:boolean;oldest_first:boolean;root_id:number|null;person_id?:number|null;person_ids?:number[];year?:number|null;month?:number|null;camera?:string|null;place_id?:number|null}
 export interface DayGroup {day:string|null;count:number;originals?:number}
 export interface FilterOption {value:string;label:string;count:number}
 export interface PhotoPage {total:number;offset:number;items:Photo[]}
@@ -37,6 +42,8 @@ export const api={
   eventChange:(action:'create'|'rename'|'cover'|'add'|'exclude'|'delete',args:{id?:number;name?:string;cover?:number;ids?:number[];photo?:number})=>invoke<PhotoEvent|null>('event_change',{action,...args}),
   stackBatch:(after:number)=>invoke<{next:number;done:boolean;analyzed:number;joined:number;unavailable:number}>('stack_batch',{after}),
   stackChange:(stack_id:number,action:'cover'|'exclude'|'dissolve',photo_id:number|null=null)=>invoke<void>('stack_change',{change:{stack_id,action,photo_id}}),
+  portrait:(id:number)=>invoke<Portrait|null>('portrait_for_photo',{id}),
+  portraitChange:(change:PortraitChange)=>invoke<void>('portrait_change',{change}),
   person:(person_id:number)=>invoke<Person>('people_query',{query:{mode:'person_record',person_id}}),
   photo:(id:number)=>invoke<Photo>('photo',{id}),
   existingPhotoIds:(ids:number[])=>invoke<number[]>('existing_photo_ids',{ids}),

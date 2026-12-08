@@ -33,10 +33,27 @@ export function accentTokens(accent:Accent,theme:'light'|'dark'):CSSProperties{
   const second=accent.mode==='gradient'?accent.colors[1]:first;
   const base=rgb(first),surface=rgb(dark?'#21252b':'#ffffff'),bg=rgb(dark?'#17191d':'#f7f7f5');
   const selected=standard?(dark?'#243c61':'#dce8fa'):hex(mix(surface,mix(base,rgb(second),.5),.13));
+  const tint=mix(base,rgb(second),.5);
+  const sidebar=rgb(dark?'#1b1e23':'#f4f4f3');
+  const navigationTint=mix(surface,tint,.16);
+  const navigationFill=standard?(dark?'#2b466e':'#e2edff'):hex(
+    [surface,bg,sidebar].some(color=>contrast(navigationTint,color)<1.12)
+      ?mix(navigationTint,rgb(dark?'#f1f3f5':'#17191f'),.16)
+      :navigationTint
+  );
   let ink=base;
   for(let i=0;i<=100;i++){ink=mix(base,dark?[255,255,255]:[0,0,0],i/100);if([surface,bg,rgb(selected)].every(s=>contrast(ink,s)>=4.7))break;}
   const range=gradientRange(first,second);
   const black=(range.min+.05)/.05,white=1.05/(range.max+.05);
   const plate=black<4.6&&white<4.6;
-  return {'--accent':standard?(dark?'#8bb2ff':'#175dce'):hex(ink),'--accent-fill':accent.mode==='gradient'?`linear-gradient(${accent.angle}deg in srgb, ${first}, ${second})`:first,'--on-accent':plate||black>=4.6?'#000000':'#ffffff','--accent-plate':plate?'#ffffff':'transparent','--selected-bg':selected,'--selected-text':standard?(dark?'#c3d8ff':'#0649b8'):hex(ink),'--focus':hex(ink)} as CSSProperties;
+  let navigationInk=ink;
+  for(let i=0;i<=100&&contrast(rgb(hex(navigationInk)),rgb(navigationFill))<4.7;i++){
+    navigationInk=mix(ink,dark?[255,255,255]:[0,0,0],i/100);
+  }
+  const videoRail = '#5f6a79';
+  const railColor = rgb(videoRail);
+  const videoAccent = luminance(base) > luminance(railColor) && contrast(base, railColor) >= 3
+    ? first
+    : '#96c4ff';
+  return {'--accent':standard?(dark?'#8bb2ff':'#175dce'):hex(ink),'--accent-fill':accent.mode==='gradient'?`linear-gradient(${accent.angle}deg in srgb, ${first}, ${second})`:first,'--on-accent':plate||black>=4.6?'#000000':'#ffffff','--accent-plate':plate?'#ffffff':'transparent','--selected-bg':selected,'--selected-text':standard?(dark?'#c3d8ff':'#0649b8'):hex(ink),'--focus':hex(ink),'--navigation-fill':navigationFill,'--navigation-ink':standard?(dark?'#d8e9ff':'#123b82'):hex(navigationInk),'--video-rail':videoRail,'--video-accent':videoAccent} as CSSProperties;
 }

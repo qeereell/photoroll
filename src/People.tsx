@@ -7,6 +7,7 @@ import {PinButton,type PinModel} from './Pins';
 import Dialog from './Dialog';
 import Gallery from './Gallery';
 import Viewer from './Viewer';
+import {ChoiceLabel,navigateChoices} from './NavigationChoice';
 import './people.css';
 
 const PAGE=48;
@@ -210,8 +211,13 @@ function FaceEditor({initial,person,onClose,onSaved,onOpen}:{initial:Face;person
   </div></Dialog>;
 }
 
-export default function People({analysisStatus,onAnalyze,onAddFolder,onError,pins,initial}:{pins:PinModel;initial?:Person;analysisStatus:string;onAnalyze:()=>void;onAddFolder:()=>void;onError:(s:string)=>void}){
+export default function People({analysisStatus,onAnalyze,onAddFolder,onError,pins,initial,onCurrentChange}:{pins:PinModel;initial?:Person;analysisStatus:string;onAnalyze:()=>void;onAddFolder:()=>void;onError:(s:string)=>void;onCurrentChange:(id:number|null)=>void}){
   const [selected,setSelected]=useState<Person|null>(initial??null);
+  const selectedId=selected?.id??null;
+  useEffect(()=>{
+    onCurrentChange(selectedId);
+    return ()=>onCurrentChange(null);
+  },[selectedId,onCurrentChange]);
   const [tab,setTab]=useState(initial?'feed':'people');
   const [offset,setOffset]=useState(0);
   const [revision,setRevision]=useState(0);
@@ -316,8 +322,8 @@ export default function People({analysisStatus,onAnalyze,onAddFolder,onError,pin
       {selected?<><button type="button" className="icon-button" aria-label="Ко всем людям" onClick={()=>{setSelected(null);switchTab('people');}}><ArrowLeft size={20}/></button><div className="person-avatar"><FaceImage faceId={selected.portrait_face} file={selected.portrait_file}/></div><div className="person-title"><h1>{selected.name}</h1><p className="muted">{nf.format(selected.photo_count)} фото{selected.review_count?` · ${selected.review_count} требуют сверки`:''}</p></div><div className="people-actions"><PinButton kind="person" id={selected.id} model={pins}/><button type="button" onClick={()=>{setName(selected.name);setModalError('');setModal('rename');}}>Изменить имя</button><button type="button" onClick={()=>{setTarget(null);setTargetName('');setModalError('');setModal('merge');}}>Объединить</button></div></>:<><div><h1>Люди</h1><p className="muted">Имена и совпадения подтверждаете вы.</p></div><button type="button" onClick={()=>{setName('');setModalError('');setModal('create');}}><Plus size={18}/>Создать человека</button></>}
     </div>
 
-    <div className="people-tabs" aria-label="Подборки людей">
-      {tabs.map(([key,label])=><button type="button" key={key} aria-pressed={tab===key} className={tab===key?'active':''} onClick={()=>switchTab(key)}>{label}</button>)}
+    <div className="people-tabs navigation-choices" role="group" aria-label="Подборки людей" onKeyDown={navigateChoices}>
+      {tabs.map(([key,label])=><button type="button" key={key} aria-pressed={tab===key} onClick={()=>switchTab(key)}><ChoiceLabel>{label}</ChoiceLabel></button>)}
       <button type="button" onClick={refresh}>Обновить</button>
     </div>
 

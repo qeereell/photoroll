@@ -11,11 +11,15 @@ mod storage;
 mod video_shell;
 mod video_codec;
 mod videos;
+mod video_native;
 mod albums;
 mod events;
 mod pins;
 mod duplicates;
 mod updates;
+mod support;
+mod update_install;
+mod update_package;
 #[cfg(windows)]
 mod duplicate_recycle;
 
@@ -143,7 +147,7 @@ async fn people_query(
         match query.mode.as_str() {
             "person_record" => serde_json::to_value(
                 store
-                    .person(query.person_id.ok_or("Выберите человека")?)
+                    .person(query.person_id.ok_or("Р’С‹Р±РµСЂРёС‚Рµ С‡РµР»РѕРІРµРєР°")?)
                     .map_err(error)?,
             ),
             "summary" => serde_json::to_value(store.summary().map_err(error)?),
@@ -155,7 +159,7 @@ async fn people_query(
             "suggestions" => serde_json::to_value(
                 store
                     .suggestions_with_options(
-                        query.person_id.ok_or("Выберите человека")?,
+                        query.person_id.ok_or("Р’С‹Р±РµСЂРёС‚Рµ С‡РµР»РѕРІРµРєР°")?,
                         query.after,
                         query.include_weak,
                     )
@@ -334,6 +338,32 @@ async fn stack_change(
 }
 
 #[tauri::command]
+async fn portrait_for_photo(
+    state: State<'_, AppState>,
+    id: i64,
+) -> Result<Option<photobase_core::portraits::Portrait>, String> {
+    let database = state.database.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        photobase_core::portraits::for_photo(&database, id).map_err(error)
+    })
+    .await
+    .map_err(error)?
+}
+
+#[tauri::command]
+async fn portrait_change(
+    state: State<'_, AppState>,
+    change: photobase_core::portraits::Change,
+) -> Result<(), String> {
+    let database = state.database.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        photobase_core::portraits::change(&database, change).map_err(error)
+    })
+    .await
+    .map_err(error)?
+}
+
+#[tauri::command]
 async fn gallery_options(
     state: State<'_, AppState>,
     query: catalog::OptionsQuery,
@@ -390,7 +420,7 @@ async fn choose_folder(app: tauri::AppHandle) -> Result<Option<String>, String> 
     tauri::async_runtime::spawn_blocking(move || {
         app.dialog()
             .file()
-            .set_title("Добавить папку с фотографиями")
+            .set_title("Р”РѕР±Р°РІРёС‚СЊ РїР°РїРєСѓ СЃ С„РѕС‚РѕРіСЂР°С„РёСЏРјРё")
             .blocking_pick_folder()
             .map(|p| {
                 p.into_path()
@@ -527,13 +557,13 @@ async fn favorite(state: State<'_, AppState>, id: i64, value: bool) -> Result<Ph
 #[tauri::command]
 async fn setting(state: State<'_, AppState>, key: String, value: String) -> Result<(), String> {
     if !matches!(key.as_str(), "theme" | "guide" | "accent" | "group_similar" | "hide_screenshots") {
-        return Err("Неизвестная настройка".into());
+        return Err("РќРµРёР·РІРµСЃС‚РЅР°СЏ РЅР°СЃС‚СЂРѕР№РєР°".into());
     }
     if key == "theme" && !matches!(value.as_str(), "light" | "dark") {
-        return Err("Неизвестная тема".into());
+        return Err("РќРµРёР·РІРµСЃС‚РЅР°СЏ С‚РµРјР°".into());
     }
     if matches!(key.as_str(), "group_similar" | "hide_screenshots") && !matches!(value.as_str(), "true" | "false") {
-        return Err("Значение переключателя должно быть true или false".into());
+        return Err("Р—РЅР°С‡РµРЅРёРµ РїРµСЂРµРєР»СЋС‡Р°С‚РµР»СЏ РґРѕР»Р¶РЅРѕ Р±С‹С‚СЊ true РёР»Рё false".into());
     }
     if key == "accent" {
         appearance::validate_accent(&value)?;
@@ -566,7 +596,7 @@ async fn clear_thumbnail_cache(
     state: State<'_, AppState>,
 ) -> Result<storage::StorageUsage, String> {
     if state.scan.status().active() {
-        return Err("Нельзя очистить кэш во время активного сканирования. Приостановите или остановите сканирование.".into());
+        return Err("РќРµР»СЊР·СЏ РѕС‡РёСЃС‚РёС‚СЊ РєСЌС€ РІРѕ РІСЂРµРјСЏ Р°РєС‚РёРІРЅРѕРіРѕ СЃРєР°РЅРёСЂРѕРІР°РЅРёСЏ. РџСЂРёРѕСЃС‚Р°РЅРѕРІРёС‚Рµ РёР»Рё РѕСЃС‚Р°РЅРѕРІРёС‚Рµ СЃРєР°РЅРёСЂРѕРІР°РЅРёРµ.".into());
     }
     let thumb_permits = Arc::clone(&state.thumbnails_media)
         .acquire_many_owned(state.thumbnail_permits)
@@ -662,6 +692,19 @@ fn main() {
             .and_then(|data| std::fs::write(&helper_args[3], data).map_err(error));
         std::process::exit(if result.is_ok() { 0 } else { 1 });
     }
+    if let Some(mode @ ("--apply-update" | "--recover-update")) = helper_args.get(1).and_then(|arg| arg.to_str()) {
+        update_install::helper(mode);
+    }
+    let installation = match update_install::enter(env!("CARGO_PKG_VERSION")) {
+        Ok(Some(installation)) => installation,
+        Ok(None) => return,
+        Err(_) => {
+            if !helper_args.iter().any(|arg| arg == "--background-check") {
+                update_install::notify("Не удалось открыть папку Photo Roll или восстановить обновление.");
+            }
+            return;
+        }
+    };
     let mut context = tauri::generate_context!();
     // Isolated automated checks use a hidden WebView; no existing user window is touched.
     if std::env::args_os().any(|arg| arg == "--background-check") {
@@ -672,7 +715,9 @@ fn main() {
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .manage(installation)
         .manage(duplicates::Duplicates::default())
+        .manage(video_native::NativeVideo::default())
         .setup(|app| {
             let args: Vec<_> = std::env::args_os().collect();
             let data = args
@@ -682,6 +727,18 @@ fn main() {
                 .map(PathBuf::from)
                 .unwrap_or(app.path().app_local_data_dir()?);
             std::fs::create_dir_all(&data)?;
+            let library_lock = match update_install::lock_library(&data) {
+                Ok(lock) => lock,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    let installation = app.state::<update_install::Installation>();
+                    if !installation.pending_boot && !args.iter().any(|arg| arg == "--background-check") {
+                        update_install::notify("Эта медиатека уже открыта в другом окне Photo Roll.");
+                    }
+                    std::process::exit(0);
+                }
+                Err(error) => return Err(error.into()),
+            };
+            app.manage(library_lock);
             let database = data.join("catalog.sqlite");
             catalog::ensure_catalog(&database).map_err(|e| std::io::Error::other(e.to_string()))?;
             let identities = data.join("faces.sqlite");
@@ -729,7 +786,9 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            updates::check_update, updates::open_release_page,
+            updates::check_update, updates::open_release_page, updates::install_update,
+            support::support_draft, support::open_support_email, support::open_support_telegram,
+            update_install::update_window_ready, update_install::update_outcome,
             duplicates::duplicate_status,
             duplicates::duplicate_start,
             duplicates::duplicate_cancel,
@@ -749,6 +808,11 @@ fn main() {
             videos::video_count,
             videos::video_preview,
             videos::video_source,
+            video_native::video_native_start,
+            video_native::video_native_status,
+            video_native::video_native_bounds,
+            video_native::video_native_control,
+            video_native::video_native_stop,
             videos::video_fallback_source,
             videos::video_cancel_fallback,
             videos::video_action,
@@ -765,6 +829,8 @@ fn main() {
             gallery_options,
             stack_batch,
             stack_change,
+            portrait_for_photo,
+            portrait_change,
             photo,
             existing_photo_ids,
             photo_neighbors,
@@ -789,7 +855,7 @@ fn main() {
             reset_catalog_data
         ])
         .build(context)
-        .expect("Не удалось запустить Photo Roll")
+        .expect("РќРµ СѓРґР°Р»РѕСЃСЊ Р·Р°РїСѓСЃС‚РёС‚СЊ Photo Roll")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
                 if let Some(state) = app.try_state::<AppState>() {

@@ -11,7 +11,7 @@ pub fn ensure_catalog(database: &Path) -> Result<()> {
     initialize(&Connection::open(database)?)
 }
 
-fn open(database: &Path) -> Result<Connection> {
+pub(crate) fn open(database: &Path) -> Result<Connection> {
     let connection = Connection::open(database)?;
     connection.busy_timeout(Duration::from_secs(3))?;
     connection.pragma_update(None, "foreign_keys", "ON")?;
@@ -36,6 +36,8 @@ pub struct PhotoItem {
     pub capture_day: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stack: Option<crate::stacks::StackInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub portrait_other_id: Option<i64>,
     pub path: PathBuf,
     pub size_bytes: u64,
     pub modified_ns: String,
@@ -76,6 +78,7 @@ pub struct GalleryQuery {
     pub camera: Option<String>,
     pub place_id: Option<i64>,
     pub group_similar: bool,
+    pub collapse_portraits: bool,
     pub stack_id: Option<i64>,
     pub people_epoch: Option<String>,
     pub root_path: Option<String>,
@@ -90,6 +93,12 @@ const COLUMNS: &str = "p.id,p.path,p.size_bytes,p.modified_ns,p.content_revision
 const JOINS: &str = " LEFT JOIN photo_preferences f ON f.photo_id=p.id
  LEFT JOIN photo_details d ON d.photo_id=p.id AND d.content_revision=p.content_revision ";
 const FILTER_JOINS: &str = " LEFT JOIN photo_preferences f ON f.photo_id=p.id ";
+
+fn columns() -> String {
+    format!("{COLUMNS},(SELECT CASE WHEN pp.blurred_id=p.id THEN pp.sharp_id ELSE pp.blurred_id END
+        FROM portrait_pairs pp {} WHERE pp.blurred_id=p.id OR pp.sharp_id=p.id)",
+        crate::portraits::CURRENT)
+}
 
 fn unsigned(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<u64> {
     let value: i64 = row.get(index)?;
@@ -119,6 +128,7 @@ fn photo_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PhotoItem> {
     };
     Ok(PhotoItem {
         stack: None,
+        portrait_other_id: row.get(15)?,
         id: row.get(0)?,
         capture_day: row.get(14)?,
         path: PathBuf::from(row.get::<_, String>(1)?),
@@ -250,6 +260,19 @@ fn filtered(
         sql.push_str(" AND EXISTS(SELECT 1 FROM identities.face_anchors n WHERE n.person_id=? AND n.path=p.path AND n.current=1 AND n.not_face=0 AND n.content_revision=p.content_revision AND n.size_bytes=p.size_bytes AND n.modified_ns=p.modified_ns)");
         args.push(person.into());
     }
+    if query.collapse_portraits
+        && connection.query_row("SELECT EXISTS(SELECT 1 FROM portrait_pairs)", [], |r| r.get::<_, bool>(0))?
+    {
+        // Hide the secondary version only when the preferred file also matches
+        // the complete query. Narrow the lookup to the linked member by ID.
+        use crate::portraits::CURRENT;
+        sql.push_str(&format!(" AND NOT EXISTS(SELECT 1 FROM portrait_pairs pp {CURRENT}
+            WHERE (pp.blurred_id=p.id OR pp.sharp_id=p.id) AND pp.preferred_id<>p.id
+            AND EXISTS(SELECT 1 FROM photos p JOIN photo_gallery g ON g.photo_id=p.id {FILTER_JOINS}
+                {sql} AND p.id=pp.preferred_id
+                AND EXISTS(SELECT 1 FROM root_files r WHERE r.photo_id=p.id AND r.available=1)))"));
+        args.extend_from_within(..);
+    }
     Ok((sql, args))
 }
 fn order(query: &GalleryQuery) -> &'static str {
@@ -328,9 +351,10 @@ pub fn list_photos(database: &Path, query: &GalleryQuery) -> Result<PhotoPage> {
     };
     // Only the requested <=200 rows cross IPC. OFFSET traverses the narrow sorted index.
     let sql = format!(
-        "WITH page AS (SELECT p.id FROM {} {condition} ORDER BY {} LIMIT ? OFFSET ?) SELECT {COLUMNS} FROM page JOIN photos p ON p.id=page.id JOIN photo_gallery g ON g.photo_id=p.id {JOINS} ORDER BY {}",
+        "WITH page AS (SELECT p.id FROM {} {condition} ORDER BY {} LIMIT ? OFFSET ?) SELECT {} FROM page JOIN photos p ON p.id=page.id JOIN photo_gallery g ON g.photo_id=p.id {JOINS} ORDER BY {}",
         source(query),
         order(query),
+        columns(),
         order(query)
     );
     args.push(i64::from(query.limit.clamp(1, 200)).into());
@@ -376,7 +400,15 @@ pub fn gallery_groups(database: &Path, query: &GalleryQuery) -> Result<Vec<DayGr
 // Filtering precedes collapse. Permanent cover and temporary query cover are
 // independent. Only narrow metadata is ranked; pixels never enter this query.
 fn stack_cte(query: &GalleryQuery, condition: &str) -> String {
-    format!("WITH valid AS ({}), cover_rank AS (SELECT *,count(*) OVER(PARTITION BY burst_id) total,row_number() OVER(PARTITION BY burst_id ORDER BY manual_order DESC,(photo_id=cover_id) DESC,quality DESC,photo_id ASC) cr FROM valid), covers AS (SELECT burst_id,photo_id cover_id,total FROM cover_rank WHERE cr=1 AND total>1), matched AS (SELECT p.id,g.capture_day,g.capture_sort,c.burst_id,c.cover_id,c.total,coalesce(v.quality,0) quality FROM {} LEFT JOIN valid v ON v.photo_id=p.id LEFT JOIN covers c ON c.burst_id=v.burst_id {condition}), ranked AS (SELECT *,count(*) OVER(PARTITION BY coalesce(-burst_id,id)) matching,row_number() OVER(PARTITION BY coalesce(-burst_id,id) ORDER BY (id=cover_id) DESC,quality DESC,id ASC) rn FROM matched), visible AS (SELECT * FROM ranked WHERE rn=1)",crate::stacks::members_sql(),source(query))
+    let distinct = if query.collapse_portraits {
+        format!("WHERE NOT EXISTS(SELECT 1 FROM portrait_pairs pp {} JOIN valid preferred
+            ON preferred.photo_id=pp.preferred_id AND preferred.burst_id=v.burst_id
+            WHERE (pp.blurred_id=v.photo_id OR pp.sharp_id=v.photo_id) AND pp.preferred_id<>v.photo_id)",
+            crate::portraits::CURRENT)
+    } else {
+        String::new()
+    };
+    format!("WITH valid AS ({}), cover_rank AS (SELECT *,count(*) OVER(PARTITION BY burst_id) total,row_number() OVER(PARTITION BY burst_id ORDER BY manual_order DESC,(photo_id=cover_id) DESC,quality DESC,photo_id ASC) cr FROM valid v {distinct}), covers AS (SELECT burst_id,photo_id cover_id,total FROM cover_rank WHERE cr=1 AND total>1), matched AS (SELECT p.id,g.capture_day,g.capture_sort,c.burst_id,c.cover_id,c.total,coalesce(v.quality,0) quality FROM {} LEFT JOIN valid v ON v.photo_id=p.id LEFT JOIN covers c ON c.burst_id=v.burst_id {condition}), ranked AS (SELECT *,count(*) OVER(PARTITION BY coalesce(-burst_id,id)) matching,row_number() OVER(PARTITION BY coalesce(-burst_id,id) ORDER BY (id=cover_id) DESC,quality DESC,id ASC) rn FROM matched), visible AS (SELECT * FROM ranked WHERE rn=1)",crate::stacks::members_sql(),source(query))
 }
 fn list_stacked(database: &Path, query: &GalleryQuery) -> Result<PhotoPage> {
     let db = open(database)?;
@@ -392,19 +424,19 @@ fn list_stacked(database: &Path, query: &GalleryQuery) -> Result<PhotoPage> {
         0
     };
     let direction = if query.oldest_first { "ASC" } else { "DESC" };
-    let sql=format!("{cte}, page AS (SELECT * FROM visible ORDER BY (capture_day IS NULL),capture_sort {direction},id {direction} LIMIT ? OFFSET ?) SELECT {COLUMNS},page.burst_id,page.total,page.matching,page.cover_id FROM page JOIN photos p ON p.id=page.id JOIN photo_gallery g ON g.photo_id=p.id {JOINS} ORDER BY {}",order(query));
+    let sql=format!("{cte}, page AS (SELECT * FROM visible ORDER BY (capture_day IS NULL),capture_sort {direction},id {direction} LIMIT ? OFFSET ?) SELECT {},page.burst_id,page.total,page.matching,page.cover_id FROM page JOIN photos p ON p.id=page.id JOIN photo_gallery g ON g.photo_id=p.id {JOINS} ORDER BY {}",columns(),order(query));
     args.push(i64::from(query.limit.clamp(1, 200)).into());
     args.push(i64::try_from(query.offset)?.into());
     let mut stmt = db.prepare(&sql)?;
     let items = stmt
         .query_map(rusqlite::params_from_iter(args.iter()), |r| {
             let mut p = photo_row(r)?;
-            if let Some(id) = r.get::<_, Option<i64>>(15)? {
+            if let Some(id) = r.get::<_, Option<i64>>(16)? {
                 p.stack = Some(crate::stacks::StackInfo {
                     id,
-                    total: unsigned(r, 16)?,
-                    matching: unsigned(r, 17)?,
-                    cover_id: r.get(18)?,
+                    total: unsigned(r, 17)?,
+                    matching: unsigned(r, 18)?,
+                    cover_id: r.get(19)?,
                 });
             }
             Ok(p)
@@ -517,9 +549,13 @@ pub fn gallery_options(database: &Path, query: &OptionsQuery) -> Result<Vec<Filt
 }
 
 pub fn get_photo(database: &Path, id: i64) -> Result<PhotoItem> {
-    open(database)?.query_row(
-        &format!("SELECT {COLUMNS} FROM photos p JOIN photo_gallery g ON g.photo_id=p.id {JOINS} WHERE p.id=?1 AND EXISTS(SELECT 1 FROM root_files r WHERE r.photo_id=p.id AND r.available=1)"),
-        [id],photo_row).map_err(Into::into)
+    photo_on(&open(database)?, id)?.ok_or_else(|| rusqlite::Error::QueryReturnedNoRows.into())
+}
+
+pub(crate) fn photo_on(connection: &Connection, id: i64) -> Result<Option<PhotoItem>> {
+    Ok(connection.query_row(
+        &format!("SELECT {} FROM photos p JOIN photo_gallery g ON g.photo_id=p.id {JOINS} WHERE p.id=?1 AND EXISTS(SELECT 1 FROM root_files r WHERE r.photo_id=p.id AND r.available=1)", columns()),
+        [id],photo_row).optional()?)
 }
 
 /// Return selected original IDs that still belong to an available library root.
@@ -555,6 +591,25 @@ pub fn photo_neighbors(database: &Path, id: i64, query: &GalleryQuery) -> Result
     let mut connection = open(database)?;
     let (condition, args) = filtered(&connection, database, query)?;
     let tx = connection.transaction()?;
+    let mut other = None;
+    if query.collapse_portraits {
+        other = tx.query_row(
+            &format!("SELECT CASE WHEN pp.blurred_id=?1 THEN pp.sharp_id ELSE pp.blurred_id END
+                FROM portrait_pairs pp {} WHERE pp.blurred_id=?1 OR pp.sharp_id=?1", crate::portraits::CURRENT),
+            [id], |r| r.get(0),
+        ).optional()?;
+    }
+    // The viewer may still be anchored to the previous representative after
+    // saving a preference. Re-anchor only to a member visible in this query.
+    let id = if let Some(other) = other {
+        let mut bind = args.clone();
+        bind.extend([id.into(), rusqlite::types::Value::Integer(other)]);
+        tx.query_row(
+            &format!("SELECT p.id FROM photos p JOIN photo_gallery g ON g.photo_id=p.id {FILTER_JOINS}
+                {condition} AND p.id IN (?,?)"),
+            params_from_iter(bind.iter()), |r| r.get(0),
+        ).optional()?.unwrap_or(id)
+    } else { id };
     let (unknown, sort): (bool, String) = tx.query_row(
         "SELECT capture_day IS NULL,capture_sort FROM photo_gallery WHERE photo_id=?1",
         [id],
@@ -591,7 +646,7 @@ pub fn photo_neighbors(database: &Path, id: i64, query: &GalleryQuery) -> Result
                 })
                 .optional()?;
         }
-        candidate.map(|id|tx.query_row(&format!("SELECT {COLUMNS} FROM photos p JOIN photo_gallery g ON g.photo_id=p.id {JOINS} WHERE p.id=?1"),[id],photo_row).map_err(Into::into)).transpose()
+        candidate.map(|id|tx.query_row(&format!("SELECT {} FROM photos p JOIN photo_gallery g ON g.photo_id=p.id {JOINS} WHERE p.id=?1",columns()),[id],photo_row).map_err(Into::into)).transpose()
     };
     Ok(PhotoNeighbors {
         previous: neighbor(false)?,

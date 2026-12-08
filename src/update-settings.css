@@ -30,7 +30,23 @@
 }
 
 .update-release h4 { margin: 16px 0 8px; }
-.update-release button { margin-top: 12px; }
+.update-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.update-actions button { max-width: 100%; white-space: normal; }
+.update-progress {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+}
+.update-progress progress {
+  width: 100%;
+  accent-color: var(--accent);
+}
+.update-progress span { color: var(--text-secondary); }
 .update-notes {
   max-height: min(36vh, 300px);
   overflow: auto;

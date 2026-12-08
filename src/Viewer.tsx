@@ -4,13 +4,18 @@ import {isTauri} from '@tauri-apps/api/core';
 import {getCurrentWindow} from '@tauri-apps/api/window';
 import {ChevronLeft,ChevronRight,Heart,Info,Maximize,Minimize,Minus,Plus,X} from 'lucide-react';
 import {api,assetUrl,fileName,readableError} from './api';
-import type {Neighbors,Photo,Query} from './api';
+import type {Neighbors,Photo,Portrait,Query} from './api';
 
 type Props={revision?:number;singlePhoto?:boolean;photo:Photo;query:Omit<Query,'offset'|'limit'>;onClose:()=>void;onChanged:()=>void;onError:(message:string)=>void};
 const nf=new Intl.NumberFormat('ru-RU');
 
 export default function Viewer({photo:initialPhoto,query,revision=0,singlePhoto=false,onClose,onChanged}:Props){
-  const [photo,setPhoto]=useState(initialPhoto);
+  const [card,setCard]=useState(initialPhoto);
+  const [portraitState,setPortraitState]=useState<{cardId:number;pair:Portrait|null;version:Photo|null}|null>(null);
+  const portrait=portraitState?.cardId===card.id?portraitState.pair:null;
+  const photo=(portraitState?.cardId===card.id?portraitState.version:null)??card;
+  const [portraitBusy,setPortraitBusy]=useState(false);
+  const [confirmUnlink,setConfirmUnlink]=useState(false);
   const rawPreview=/\.(cr2|nef|arw|dng)$/i.test(photo.path);
   const [image,setImage]=useState('');
   const [details,setDetails]=useState(initialPhoto.details);
@@ -53,6 +58,7 @@ export default function Viewer({photo:initialPhoto,query,revision=0,singlePhoto=
   const stage=useRef<HTMLDivElement>(null);
   const mounted=useRef(true);
   const current=useRef(photo);current.current=photo;
+  const activeCard=useRef(card.id);activeCard.current=card.id;
   const neighborRef=useRef<Neighbors|null>(null);
   const neighborCache=useRef(new Map<number,Neighbors>());
   const queryRef=useRef(query);queryRef.current=query;
@@ -65,6 +71,18 @@ export default function Viewer({photo:initialPhoto,query,revision=0,singlePhoto=
   const hideTimer=useRef<ReturnType<typeof setTimeout>|null>(null);
   const wheelState=useRef({delta:0,lastEvent:0,lastStep:-Infinity});
   const previewRequest=useRef(0);
+
+  useEffect(()=>{
+    let active=true;
+    setConfirmUnlink(false);
+    api.portrait(card.id).then(pair=>{
+      if(!active)return;
+      const versions=[pair?.blurred,pair?.sharp];
+      const version=versions.find(item=>item?.id===card.id)??pair?.blurred??pair?.sharp??null;
+      setPortraitState({cardId:card.id,pair,version});
+    }).catch(error=>{if(active&&card.portrait_other_id)setActionError(readableError(error));});
+    return ()=>{active=false;};
+  },[card]);
 
   const reveal=useCallback(()=>{
     setControls(true);
@@ -160,16 +178,16 @@ export default function Viewer({photo:initialPhoto,query,revision=0,singlePhoto=
   useEffect(()=>{
     if(singlePhoto)return;
     let active=true;
-    const cached=neighborCache.current.get(photo.id)||null;
+    const cached=neighborCache.current.get(card.id)||null;
     neighborRef.current=cached;setNeighbors(cached);
-    if(!cached)api.neighbors(photo.id,queryRef.current).then(value=>{
+    if(!cached)api.neighbors(card.id,queryRef.current).then(value=>{
       if(!active)return;
-      neighborCache.current.set(photo.id,value);
+      neighborCache.current.set(card.id,value);
       if(neighborCache.current.size>12)neighborCache.current.delete(neighborCache.current.keys().next().value!);
       neighborRef.current=value;setNeighbors(value);
     }).catch(error=>{if(active)setActionError(readableError(error));});
     return()=>{active=false;};
-  },[photo.id,neighborRevision,queryKey,singlePhoto]);
+  },[card.id,neighborRevision,queryKey,singlePhoto]);
 
   // Prefetch adjacent photos (2048 preview) so navigating forward/backward is instantaneous.
   useEffect(()=>{
@@ -190,7 +208,7 @@ export default function Viewer({photo:initialPhoto,query,revision=0,singlePhoto=
     if(!next)return;
     current.current=next;
     neighborRef.current=neighborCache.current.get(next.id)||null;
-    setNeighbors(neighborRef.current);setPhoto(next);reveal();
+    setNeighbors(neighborRef.current);setCard(next);reveal();
   },[reveal]);
 
   useEffect(()=>{
@@ -249,6 +267,29 @@ export default function Viewer({photo:initialPhoto,query,revision=0,singlePhoto=
     }catch(error){if(mounted.current&&current.current.id===id)setActionError(readableError(error));}
   }
 
+  async function changePortrait(action:'prefer'|'unlink'){
+    if(!portrait||portraitBusy)return;
+    setPortraitBusy(true);
+    setActionError('');
+    try{
+      await api.portraitChange(action==='prefer'
+        ?{action,pair_id:portrait.id,photo_id:photo.id}
+        :{action,pair_id:portrait.id});
+      if(mounted.current){
+        if(action==='unlink'&&activeCard.current===card.id&&query.collapse_portraits)setCard(photo);
+        setPortraitState(state=>state?.pair?.id===portrait.id
+          ?{...state,pair:action==='unlink'?null:{...state.pair,preferred_id:photo.id}}:state);
+        setConfirmUnlink(false);
+        neighborCache.current.clear();
+        neighborRef.current=null;
+        setNeighbors(null);
+        setNeighborRevision(n=>n+1);
+      }
+      onChanged();
+    }catch(error){if(mounted.current)setActionError(readableError(error));}
+    finally{if(mounted.current)setPortraitBusy(false);}
+  }
+
   const ratio=details&&details.height>0?details.width/details.height:1.5;
   const fittedWidth=Math.min(viewport.width,viewport.height*ratio);
   const fittedHeight=fittedWidth/ratio;
@@ -270,6 +311,18 @@ export default function Viewer({photo:initialPhoto,query,revision=0,singlePhoto=
     </div>
     <button type="button" className="viewer-prev viewer-chrome" aria-label="Предыдущая фотография" title="Предыдущая фотография (←)" disabled={!neighbors?.previous} onClick={()=>navigate(-1)}><ChevronLeft size={28}/></button>
     <button type="button" className="viewer-next viewer-chrome" aria-label="Следующая фотография" title="Следующая фотография (→)" disabled={!neighbors?.next} onClick={()=>navigate(1)}><ChevronRight size={28}/></button>
+    {portrait&&<div className="viewer-portrait viewer-chrome">
+      <div className="viewer-portrait-choices" role="group" aria-label="Версии портрета">
+        {([['С размытием',portrait.blurred],['Без размытия',portrait.sharp]] as const).map(([label,version])=>
+          <button type="button" key={label} aria-pressed={version?.id===photo.id} disabled={!version||portraitBusy}
+            onClick={()=>{if(version)setPortraitState({cardId:card.id,pair:portrait,version});reveal();}}>{label}</button>)}
+      </div>
+      <button type="button" aria-disabled={portrait.preferred_id===photo.id||portraitBusy||!!failure||!image}
+        onClick={()=>{if(portrait.preferred_id!==photo.id&&!failure&&image)void changePortrait('prefer');}}>
+        {portrait.preferred_id===photo.id?'Выбрано для ленты':'Показывать в ленте'}
+      </button>
+      {(!portrait.blurred||!portrait.sharp)&&<span className="viewer-portrait-status">Другая версия недоступна</span>}
+    </div>}
     <div className="viewer-zoom viewer-chrome" aria-label="Масштаб фотографии"><button type="button" className="icon-button" aria-label="Уменьшить" disabled={zoom<=1} onClick={()=>setZoom(value=>Math.max(1,value-.5))}><Minus size={18}/></button><button type="button" className="viewer-reset-zoom" aria-label={`${Math.round(zoom*100)}% — вписать фотографию в окно`} onClick={()=>setZoom(1)}>{Math.round(zoom*100)}%</button><button type="button" className="icon-button" aria-label="Увеличить" disabled={zoom>=4} onClick={()=>setZoom(value=>Math.min(4,value+.5))}><Plus size={18}/></button><button type="button" className="viewer-original" onClick={()=>void openOriginal()} disabled={original}>{rawPreview?(original?'Полное JPEG-превью':'Полное превью'):(original?'Открыт оригинал':'Оригинал')}</button></div>
     {showInfo&&<aside className="viewer-info" aria-label="Сведения о фотографии" onWheel={event=>event.stopPropagation()}><div><h2>Сведения о фотографии</h2><button type="button" className="icon-button" aria-label="Закрыть сведения" onClick={()=>setShowInfo(false)}><X size={18}/></button></div><dl>
       <dt>{details?.taken_at?'Дата съёмки':'Дата изменения файла'}</dt><dd>{Number.isNaN(dt.valueOf())?'Не указана':dt.toLocaleString('ru-RU')}</dd>
@@ -280,6 +333,12 @@ export default function Viewer({photo:initialPhoto,query,revision=0,singlePhoto=
       <dt>Тип кадра</dt><dd style={{display:'flex',alignItems:'center',gap:'8px'}}><span>{isScreenshot?'Скриншот':'Обычное фото'}</span><button type="button" className="text-button" style={{fontSize:'12px',padding:'2px 6px'}} onClick={()=>void toggleScreenshot()}>{isScreenshot?'Это не скриншот':'Сделать скриншотом'}</button></dd>
       <dt>Место</dt><dd>{details?.latitude!=null&&details.longitude!=null?`${details.latitude.toFixed(5)}, ${details.longitude.toFixed(5)}`:'Координаты не указаны'}</dd>
       <dt>Файл</dt><dd className="file-path">{photo.path.replace(/^\\\\\?\\/,'')}</dd>
+      {portrait&&<><dt>Портрет</dt><dd className="portrait-unlink">
+        {confirmUnlink?<><p>Показывать версии отдельно? Оба файла останутся на диске.</p>
+          <button type="button" disabled={portraitBusy} onClick={()=>setConfirmUnlink(false)}>Отмена</button>
+          <button type="button" disabled={portraitBusy} onClick={()=>void changePortrait('unlink')}>Разъединить</button></>:
+          <button type="button" onClick={()=>setConfirmUnlink(true)}>Разъединить версии</button>}
+      </dd></>}
     </dl></aside>}
     {actionError&&<div className="viewer-action-error" role="alert"><span>{actionError}</span><button type="button" className="icon-button" aria-label="Закрыть сообщение" onClick={()=>setActionError('')}><X size={18}/></button></div>}
   </dialog>;

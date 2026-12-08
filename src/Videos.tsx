@@ -1,4 +1,5 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
+import type {CSSProperties} from 'react';
 import {getCurrentWindow} from '@tauri-apps/api/window';
 import {useVirtualizer} from '@tanstack/react-virtual';
 import {Film,FolderOpen,Heart,Maximize,Minimize,RefreshCw,ExternalLink,Play,Pause,Volume2,VolumeX,MoreHorizontal} from 'lucide-react';
@@ -6,8 +7,24 @@ import Dialog from './Dialog';
 import {assetUrl,fileName,formatBytes,readableError} from './api';
 import type {Root} from './api';
 import {videoApi,durationLabel} from './video-api';
-import type {Video,VideoDay,VideoQuery} from './video-api';
+import type {NativeControl,Video,VideoDay,VideoQuery} from './video-api';
 import './videos.css';
+
+function physicalBounds(surface:HTMLElement){
+  const box=surface.getBoundingClientRect();
+  const scale=window.devicePixelRatio;
+  const x=Math.ceil(box.left*scale),y=Math.ceil(box.top*scale);
+  return {x,y,width:Math.floor(box.right*scale)-x,height:Math.floor(box.bottom*scale)-y};
+}
+
+function sliderFill(level: number): CSSProperties {
+  const percent = level * 100;
+  // The thumb center travels over the track width minus the 13 px thumb.
+  const stop = level > 0 && level < 1
+    ? `calc(${percent}% + ${(0.5 - level) * 13}px)`
+    : `${percent}%`;
+  return {'--video-level': stop} as CSSProperties;
+}
 
 // Bound native requests as well as DOM. Unmounted tiles leave the pending queue.
 type Job={cancelled:boolean;run:()=>Promise<void>};
@@ -28,12 +45,83 @@ function Player({video,onClose,onChanged}:{video:Video;onClose:()=>void;onChange
   const ref=useRef<HTMLVideoElement>(null),frame=useRef<HTMLDivElement>(null);
   const [source,setSource]=useState(''),[failure,setFailure]=useState(''),[error,setError]=useState(''),[favorite,setFavorite]=useState(video.favorite),[busy,setBusy]=useState(false),[ready,setReady]=useState(false),[full,setFull]=useState(false),[fullBusy,setFullBusy]=useState(false),[streaming,setStreaming]=useState(false),[playing,setPlaying]=useState(false),[position,setPosition]=useState(0),[duration,setDuration]=useState(0),[volume,setVolume]=useState(1),[visible,setVisible]=useState(true),[menu,setMenu]=useState(false);
   const fallbackStarted=useRef(false),streamOffset=useRef(0),streamRequest=useRef(0),switchingSource=useRef(false);
+  const [nativeKey,setNativeKey]=useState<string|null>(null);
+  const nativeSurface=useRef<HTMLDivElement>(null),nativeAttempted=useRef(false);
+  const sound=useRef(1),dragging=useRef(false);
   const fullOperation=useRef<Promise<void>|null>(null),enteredFull=useRef(false),mounted=useRef(true),hideTimer=useRef<ReturnType<typeof setTimeout>|null>(null);
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;void videoApi.cancelFallback(video.id);if(enteredFull.current)void getCurrentWindow().setFullscreen(false).catch(()=>{});};},[video.id]);
   useEffect(()=>()=>{if(hideTimer.current)clearTimeout(hideTimer.current);},[]);
   useEffect(()=>{if(hideTimer.current)clearTimeout(hideTimer.current);if(playing&&!menu)hideTimer.current=setTimeout(()=>setVisible(false),2600);else setVisible(true);},[playing,menu]);
   function showControls(){setVisible(true);if(hideTimer.current)clearTimeout(hideTimer.current);if(playing&&!menu)hideTimer.current=setTimeout(()=>setVisible(false),2600);}
   function fallback(startSeconds=0,restart=false){if(fallbackStarted.current&&!restart)return;const request=++streamRequest.current;switchingSource.current=true;fallbackStarted.current=true;streamOffset.current=startSeconds;setPosition(startSeconds);setSource('');setReady(false);setFailure('');setStreaming(true);void videoApi.fallback(video.id,startSeconds).then(url=>{if(mounted.current&&request===streamRequest.current)setSource(url);}).catch(e=>{if(mounted.current&&request===streamRequest.current){setStreaming(false);setFailure(`Не удалось открыть видеопоток: ${readableError(e)}`);}});}
+  function useOriginalEngine(){
+    if(nativeAttempted.current)return;
+    nativeAttempted.current=true;
+    ref.current?.pause();
+    setSource('');
+    setReady(false);
+    setPlaying(false);
+    setNativeKey(crypto.randomUUID());
+  }
+  useEffect(()=>{
+    if(!source || ready || fallbackStarted.current)return;
+    const timer=setTimeout(useOriginalEngine,3000);
+    return ()=>clearTimeout(timer);
+  },[source,ready]);
+  useEffect(()=>{
+    if(!nativeKey)return;
+    let active=true;
+    let timer:ReturnType<typeof setTimeout>;
+    const surface=nativeSurface.current;
+    const started=videoApi.startNative(video.id,nativeKey,sound.current,surface&&physicalBounds(surface));
+    const stop=()=>videoApi.stopNative(nativeKey).catch(()=>{});
+    const fail=()=>{
+      if(!active)return;
+      active=false;
+      void stop();
+      setNativeKey(null);
+      setPlaying(false);
+      fallback();
+    };
+    const poll=async()=>{
+      try{
+        const status=await videoApi.nativeStatus(nativeKey);
+        if(!active)return;
+        if(status.error){fail();return;}
+        setReady(status.ready);
+        setPlaying(status.playing);
+        setDuration(status.duration);
+        if(!dragging.current)setPosition(status.position);
+        timer=setTimeout(()=>void poll(),100);
+      }catch{fail();}
+    };
+    void started.then(()=>{if(active)void poll();},fail);
+    return ()=>{
+      active=false;
+      clearTimeout(timer);
+      void started.then(stop,()=>{});
+    };
+  },[nativeKey,video.id]);
+  useEffect(()=>{
+    const surface=nativeSurface.current;
+    if(!nativeKey || !surface || !ready)return;
+    const update=()=>{
+      const bounds=menu || error || document.hidden ? null : physicalBounds(surface);
+      void videoApi.nativeBounds(nativeKey,bounds).catch(()=>{});
+    };
+    const observer=new ResizeObserver(update);
+    observer.observe(surface);
+    window.addEventListener('resize',update);
+    window.addEventListener('scroll',update,true);
+    document.addEventListener('visibilitychange',update);
+    update();
+    return ()=>{
+      observer.disconnect();
+      window.removeEventListener('resize',update);
+      window.removeEventListener('scroll',update,true);
+      document.removeEventListener('visibilitychange',update);
+    };
+  },[nativeKey,ready,menu,error,full]);
   async function fullscreen(){if(fullOperation.current)return;setFullBusy(true);setError('');const operation=(async()=>{const value=!(await getCurrentWindow().isFullscreen());await getCurrentWindow().setFullscreen(value);if(!mounted.current&&value){await getCurrentWindow().setFullscreen(false);return;}enteredFull.current=value;setFull(value);})();fullOperation.current=operation;try{await operation;}catch(e){setError(readableError(e));}finally{fullOperation.current=null;setFullBusy(false);}}
   async function close(){try{await fullOperation.current?.catch(()=>{});if(enteredFull.current){await getCurrentWindow().setFullscreen(false);enteredFull.current=false;}onClose();}catch(e){setError(readableError(e));}}
   useEffect(()=>{let active=true;videoApi.source(video.id).then(p=>{if(active)setSource(assetUrl(p));}).catch(e=>{if(active)setFailure(readableError(e));});return()=>{active=false;};},[video.id]);
@@ -67,24 +155,64 @@ function Player({video,onClose,onChanged}:{video:Video;onClose:()=>void;onChange
     return()=>{controller.abort();node.pause();node.removeAttribute('src');URL.revokeObjectURL(objectUrl);};
   },[source,video.details?.duration_ms]);
   useEffect(()=>()=>{const node=ref.current;if(node){node.pause();node.removeAttribute('src');node.load();}},[]);
-  function toggle(){const v=ref.current;if(!v)return;if(v.paused)void v.play().catch(e=>setError(readableError(e)));else v.pause();showControls();}
-  function seek(value:number){const v=ref.current;if(fallbackStarted.current){fallback(Math.max(0,Math.min(value,Math.max(0,duration-0.1))),true);}else if(v&&Number.isFinite(v.duration))v.currentTime=value;setPosition(value);showControls();}
-  function setSound(value:number){const v=ref.current;if(v){v.volume=value;v.muted=value===0;}setVolume(value);showControls();}
+  function controlNative(control:NativeControl){
+    if(nativeKey)void videoApi.controlNative(nativeKey,control).catch(e=>{if(mounted.current)setError(readableError(e));});
+  }
+  function toggle(){const v=ref.current;if(nativeKey)controlNative({type:'toggle'});else if(v?.paused)void v.play().catch(e=>setError(readableError(e)));else v?.pause();showControls();}
+  function seek(value:number){const v=ref.current;if(nativeKey)controlNative({type:'seek',value});else if(fallbackStarted.current){fallback(Math.max(0,Math.min(value,Math.max(0,duration-0.1))),true);}else if(v&&Number.isFinite(v.duration))v.currentTime=value;setPosition(value);showControls();}
+  function setSound(value:number){const v=ref.current;if(v){v.volume=value;v.muted=value===0;}sound.current=value;if(nativeKey)controlNative({type:'volume',value});setVolume(value);showControls();}
   async function action(kind:'favorite'|'reveal'|'open'){setError('');setBusy(true);try{await videoApi.action(video.id,kind,kind==='favorite'?!favorite:null);if(kind==='favorite'){setFavorite(!favorite);onChanged();}}catch(e){setError(readableError(e));}finally{setBusy(false);}}
   const d=video.details;
-  return <Dialog title={fileName(video.path)} onClose={()=>void close()} className={`video-dialog ${full?'video-is-fullscreen':''} ${visible||!playing?'video-controls-visible':''}`}>
+  const seekMax = Number.isFinite(duration) ? Math.max(0, duration) : 0;
+  const seekPosition = Number.isFinite(position) ? Math.max(0, Math.min(position, seekMax)) : 0;
+  return <Dialog title={fileName(video.path)} onClose={()=>void close()} className={`video-dialog ${full?'video-is-fullscreen':''} ${nativeKey?'video-native':''} ${visible||!playing?'video-controls-visible':''}`}>
     <div className="video-player-frame" ref={frame} tabIndex={0} onPointerMove={showControls} onPointerDown={showControls} onFocusCapture={showControls} onKeyUpCapture={event=>{if(event.target===ref.current&&[' ','ArrowLeft','ArrowRight'].includes(event.key)){event.preventDefault();event.stopPropagation();}}} onKeyDownCapture={event=>{
-      const v=ref.current;if(!v||!ready)return;
+      const v=ref.current;if(!ready)return;
       const target=event.target as HTMLElement;
       if(target!==v&&target!==frame.current)return;
       if(event.key===' '){event.preventDefault();event.stopPropagation();toggle();}
       if(event.key==='ArrowLeft'||event.key==='ArrowRight'){event.preventDefault();event.stopPropagation();seek(Math.max(0,Math.min(duration,position+(event.key==='ArrowRight'?5:-5))));}
       if(event.key==='f'||event.key==='F'){event.preventDefault();void fullscreen();}
     }}>
-      {source&&!failure&&<video ref={ref} src={source.startsWith('http://127.0.0.1:')?undefined:source} preload="auto" playsInline tabIndex={0} aria-label="Видеоплеер" onLoadedMetadata={event=>{switchingSource.current=false;if(!fallbackStarted.current)setDuration(event.currentTarget.duration);}} onTimeUpdate={event=>setPosition(streamOffset.current+event.currentTarget.currentTime)} onDurationChange={event=>{if(!fallbackStarted.current)setDuration(event.currentTarget.duration);}} onPlay={()=>{setPlaying(true);showControls();}} onPause={()=>{setPlaying(false);setVisible(true);}} onLoadedData={event=>{if(event.currentTarget.videoWidth===0||event.currentTarget.videoHeight===0){if(fallbackStarted.current)setFailure('Не удалось декодировать видеокадры этого ролика.');else fallback();}else{setReady(true);setStreaming(false);if(fallbackStarted.current)setDuration((video.details?.duration_ms??0)/1000);void event.currentTarget.play().catch(()=>{});}}} onPlaying={event=>{if(event.currentTarget.videoWidth===0){if(fallbackStarted.current)setFailure('Видео воспроизводится без изображения.');else fallback();}}} onError={event=>{if(switchingSource.current||!event.currentTarget.currentSrc)return;if(fallbackStarted.current)setFailure('Не удалось воспроизвести видеопоток.');else fallback();}} />}
+      {source&&!failure&&<video ref={ref} src={source.startsWith('http://127.0.0.1:')?undefined:source} preload="auto" playsInline tabIndex={0} aria-label="Видеоплеер" onLoadedMetadata={event=>{switchingSource.current=false;if(!fallbackStarted.current)setDuration(event.currentTarget.duration);}} onTimeUpdate={event=>setPosition(streamOffset.current+event.currentTarget.currentTime)} onDurationChange={event=>{if(!fallbackStarted.current)setDuration(event.currentTarget.duration);}} onPlay={()=>{setPlaying(true);showControls();}} onPause={()=>{setPlaying(false);setVisible(true);}} onLoadedData={event=>{if(event.currentTarget.videoWidth===0||event.currentTarget.videoHeight===0){if(fallbackStarted.current)setFailure('Не удалось декодировать видеокадры этого ролика.');else useOriginalEngine();}else{event.currentTarget.volume=sound.current;event.currentTarget.muted=sound.current===0;setReady(true);setStreaming(false);if(fallbackStarted.current)setDuration((video.details?.duration_ms??0)/1000);void event.currentTarget.play().catch(()=>{});}}} onPlaying={event=>{if(event.currentTarget.videoWidth===0){if(fallbackStarted.current)setFailure('Видео воспроизводится без изображения.');else useOriginalEngine();}}} onError={event=>{if(switchingSource.current||!event.currentTarget.currentSrc)return;if(fallbackStarted.current)setFailure('Не удалось воспроизвести видеопоток.');else useOriginalEngine();}} />}
+      {nativeKey&&<div className="video-native-surface" ref={nativeSurface} data-session={nativeKey} role="img" aria-label="Видеокадр"/>}
       {failure?<div className="video-playback-error" role="status"><Film size={40}/><h3>Встроенный просмотр недоступен</h3><p>{failure}</p><button type="button" disabled={busy} onClick={()=>void action('open')}><ExternalLink size={18}/>Открыть в системе</button></div>:!ready&&<p className="video-player-loading" role="status">{streaming?'Открываем видеопоток…':'Открываем видео…'}</p>}
       <div className="video-top-actions"><details className="video-more" open={menu} onToggle={event=>setMenu(event.currentTarget.open)}><summary aria-label="Сведения и действия" title="Сведения и действия"><MoreHorizontal size={20}/></summary><div className="video-more-content"><p>{durationLabel(d?.duration_ms)} · {formatBytes(video.size_bytes)}{d?.width&&d?.height?` · ${d.width} × ${d.height}`:''}{d?.frame_rate?` · ${d.frame_rate.toLocaleString('ru-RU')} кадр/с`:''}</p>{d?.taken_at&&<p>Дата из метаданных: {d.taken_at.replace('T',' ').replace('Z',' UTC')}{d.camera?` · ${d.camera}`:''}</p>}{d?.issue&&<p>{d.issue}</p>}<div className="video-player-actions"><button type="button" disabled={busy} aria-pressed={favorite} onClick={()=>void action('favorite')}><Heart size={18} fill={favorite?'currentColor':'none'}/>{favorite?'Убрать из избранного':'В избранное'}</button><button type="button" disabled={busy} onClick={()=>void action('open')}><ExternalLink size={18}/>Открыть в системе</button><button type="button" disabled={busy} onClick={()=>void action('reveal')}><FolderOpen size={18}/>Показать в Проводнике</button></div></div></details><button type="button" className="video-close" aria-label="Закрыть видео" onClick={()=>void close()}>×</button></div>
-      <div className="video-island" aria-label="Управление видео"><button type="button" aria-label={playing?'Пауза':'Воспроизвести'} disabled={!ready} onClick={toggle}>{playing?<Pause size={20}/>:<Play size={20}/>}</button><span className="video-time">{Number.isFinite(position)?durationLabel(position*1000):'0:00'}</span><input type="range" min="0" max={Number.isFinite(duration)?duration:0} step="0.1" value={Math.min(position,Number.isFinite(duration)?duration:0)} disabled={!ready||!Number.isFinite(duration)||duration<=0} aria-label="Перемотка" onChange={event=>{if(fallbackStarted.current)setPosition(Number(event.target.value));else seek(Number(event.target.value));}} onPointerUp={event=>{if(fallbackStarted.current)seek(Number(event.currentTarget.value));}} onKeyUp={event=>{if(fallbackStarted.current&&['ArrowLeft','ArrowRight','Home','End','PageUp','PageDown'].includes(event.key))seek(Number(event.currentTarget.value));}}/><span className="video-time">{Number.isFinite(duration)?durationLabel(duration*1000):'—:—'}</span><button type="button" aria-label={volume===0?'Включить звук':'Выключить звук'} onClick={()=>setSound(volume===0?1:0)}>{volume===0?<VolumeX size={18}/>:<Volume2 size={18}/>}</button><input className="video-volume" type="range" min="0" max="1" step="0.05" value={volume} aria-label="Громкость" onChange={event=>setSound(Number(event.target.value))}/><button type="button" aria-label={full?'Выйти из полного экрана':'Полный экран'} disabled={fullBusy} onClick={()=>void fullscreen()}>{full?<Minimize size={18}/>:<Maximize size={18}/>}</button></div>
+      <div className="video-island" role="group" aria-label="Управление видео">
+        <button type="button" aria-label={playing ? 'Пауза' : 'Воспроизвести'} disabled={!ready} onClick={toggle}>
+          {playing ? <Pause size={20}/> : <Play size={20}/>}
+        </button>
+        <span className="video-time">{Number.isFinite(position) ? durationLabel(position * 1000) : '0:00'}</span>
+        <input
+          type="range" min="0" max={seekMax} step="0.1" value={seekPosition}
+          style={sliderFill(seekMax ? seekPosition / seekMax : 0)}
+          disabled={!ready || seekMax <= 0} aria-label="Перемотка"
+          onChange={event=>{
+            const value = Number(event.currentTarget.value);
+            if (fallbackStarted.current || dragging.current) setPosition(value);
+            else seek(value);
+          }}
+          onPointerDown={()=>{dragging.current=Boolean(nativeKey);}}
+          onPointerCancel={()=>{dragging.current=false;}}
+          onPointerUp={event=>{if (fallbackStarted.current || dragging.current) seek(Number(event.currentTarget.value));dragging.current=false;}}
+          onKeyUp={event=>{
+            if (fallbackStarted.current && ['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','PageUp','PageDown'].includes(event.key)) {
+              seek(Number(event.currentTarget.value));
+            }
+          }}
+        />
+        <span className="video-time">{Number.isFinite(duration) ? durationLabel(duration * 1000) : '—:—'}</span>
+        <button type="button" aria-label={volume === 0 ? 'Включить звук' : 'Выключить звук'} onClick={()=>setSound(volume === 0 ? 1 : 0)}>
+          {volume === 0 ? <VolumeX size={18}/> : <Volume2 size={18}/>}
+        </button>
+        <input
+          className="video-volume" type="range" min="0" max="1" step="0.05" value={volume}
+          style={sliderFill(volume)} aria-label="Громкость" onChange={event=>setSound(Number(event.currentTarget.value))}
+        />
+        <button type="button" aria-label={full ? 'Выйти из полного экрана' : 'Полный экран'} disabled={fullBusy} onClick={()=>void fullscreen()}>
+          {full ? <Minimize size={18}/> : <Maximize size={18}/>}
+        </button>
+      </div>
     </div>
     {error&&<p className="video-player-action-error" role="alert">{error}</p>}
   </Dialog>;

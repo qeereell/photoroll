@@ -3,6 +3,7 @@ import {useVirtualizer} from '@tanstack/react-virtual';
 import {ChevronDown,ChevronUp,Heart,ImageOff,Layers,RotateCcw} from 'lucide-react';
 import StackPanel from './StackPanel';
 import './stacks.css';
+import './portraits.css';
 import {api,assetUrl,fileName,readableError} from './api';
 import type {Photo,Query,Preview,DayGroup} from './api';
 
@@ -43,11 +44,12 @@ export function Tile({photo,onOpen,onFavorite,selected=false,selecting=false,onS
     return()=>{active=false;job.cancelled=true;};
   },[key,photo.id,retry]);
   return <div className="photo-tile">
-    <button type="button" className={`photo-open ${selected?'is-selected':''}`} onClick={e=>{if(onSelect&&(selecting||e.ctrlKey||e.metaKey||e.shiftKey)){onSelect(photo,e);return;}onOpen({...photo,details:result?.details||photo.details});}} aria-label={`${selecting?'Выбрать':'Открыть'} ${fileName(photo.path)}`} aria-pressed={selecting?selected:undefined}>
+    <button type="button" className={`photo-open ${selected?'is-selected':''}`} onClick={e=>{if(onSelect&&(selecting||e.ctrlKey||e.metaKey||e.shiftKey)){onSelect(photo,e);return;}onOpen({...photo,details:result?.details||photo.details});}} aria-label={`${selecting?'Выбрать':'Открыть'} ${fileName(photo.path)}`} aria-description={photo.portrait_other_id?'Портрет':undefined} aria-pressed={selecting?selected:undefined}>
       {result?<img src={assetUrl(result.path)} alt="" width="512" height="384" draggable={false}/>:<span className={`photo-placeholder ${failure?'has-error':''}`}>
         {failure?<><ImageOff size={24}/><span>Нет миниатюры</span></>:<span className="loading-dot"/>}
       </span>}
     </button>
+    {photo.portrait_other_id&&<span className="portrait-badge" aria-hidden="true">Портрет</span>}
     {selecting&&<label className="photo-select"><input type="checkbox" aria-label={`Выбрать ${fileName(photo.path)}`} checked={selected} onChange={e=>onSelect?.(photo,e.nativeEvent as unknown as React.MouseEvent)}/><span className="sr-only">{selected?'Выбрано':'Не выбрано'}</span></label>}
     <button type="button" className={`tile-favorite ${photo.favorite?'is-favorite':''}`} aria-pressed={photo.favorite} aria-label={photo.favorite?'Убрать из избранного':'Добавить в избранное'} onClick={()=>onFavorite(photo)}><Heart size={20} fill={photo.favorite?'currentColor':'none'}/></button>
     {failure&&<button type="button" className="thumbnail-retry" title={failure} aria-label={`Повторить создание миниатюры ${fileName(photo.path)}`} onClick={()=>setRetry(n=>n+1)}><RotateCcw size={16}/></button>}
@@ -155,7 +157,7 @@ export default function Gallery({query,revision,size,onOpen,onCount,onError,onAd
     <div ref={scroller} className="gallery-scroll" tabIndex={-1} data-guide="gallery" data-cache-pages={pages.size} data-groups={groups.length} aria-label="Фотографии" aria-busy={loading}>
     {loading?<div className="empty-state" role="status"><span className="loading-dot"/><p>Открываем медиатеку…</p></div>:failure?<div className="empty-state" role="alert"><ImageOff size={36}/><h2>Не удалось загрузить фотографии</h2><p>{failure}</p><button type="button" onClick={()=>setReload(n=>n+1)}>Повторить</button></div>:layout.total===0?<div className="empty-state"><ImageOff size={42}/><h2>{filtered?'Подходящих фотографий пока нет':'Добавьте первую папку'}</h2><p>{query.capture_day?'Снимки за этот день больше не доступны в медиатеке.':filtered?'Измените условия или сбросьте фильтры. Выбранные люди должны быть вместе на одном снимке.':'Подключите фотографии на компьютере. Они останутся в своих папках.'}</p>{!filtered&&<button type="button" onClick={onAddFolder}>Добавить папку</button>}</div>:<div className="virtual-canvas" style={{height:virtualizer.getTotalSize()}}>
       {items.map(row=>{
-        if(isPanel(row.index)&&opened?.photo.stack)return <div key={`panel-${opened.photo.stack.id}`} className="stack-panel-row" id={`stack-panel-${opened.photo.stack.id}`} style={{transform:`translateY(${row.start}px)`,height:400}}><StackPanel info={opened.photo.stack} query={query} onOpen={onOpen} onClose={closeStack} onChanged={()=>setReload(n=>n+1)} onError={onError} selected={selected} selecting={selecting} onTogglePhoto={p=>{setSelecting(true);setSelected(old=>{const next=new Set(old);next.has(p.id)?next.delete(p.id):next.add(p.id);return next;});}} onToggleSeries={ids=>{setSelecting(true);setSelected(old=>{const next=new Set(old),all=ids.every(id=>next.has(id));ids.forEach(id=>all?next.delete(id):next.add(id));return next;});}}/></div>;
+        if(isPanel(row.index)&&opened?.photo.stack)return <div key={`panel-${opened.photo.stack.id}`} className="stack-panel-row" id={`stack-panel-${opened.photo.stack.id}`} style={{transform:`translateY(${row.start}px)`,height:400}}><StackPanel info={opened.photo.stack} query={query} revision={revision} onOpen={onOpen} onClose={closeStack} onChanged={()=>setReload(n=>n+1)} onError={onError} selected={selected} selecting={selecting} onTogglePhoto={p=>{setSelecting(true);setSelected(old=>{const next=new Set(old);next.has(p.id)?next.delete(p.id):next.add(p.id);return next;});}} onToggleSeries={ids=>{setSelecting(true);setSelected(old=>{const next=new Set(old),all=ids.every(id=>next.has(id));ids.forEach(id=>all?next.delete(id):next.add(id));return next;});}}/></div>;
         const index=baseIndex(row.index),group=groupAt(index);if(!group)return null;
         if(index===group.row)return <h2 className="day-heading" key={`day-${group.day}`} style={{transform:`translateY(${row.start}px)`}}>{dayLabel(group.day,today)}<small>{(group.originals??group.count).toLocaleString('ru-RU')} фото{group.originals!==undefined?` · ${group.count.toLocaleString('ru-RU')} в ленте`:''}</small></h2>;
         const start=group.offset+(index-group.row-1)*columns;

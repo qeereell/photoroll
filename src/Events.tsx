@@ -10,8 +10,13 @@ import './events.css';
 
 function EventCard({event,onClick}:{event:PhotoEvent;onClick:()=>void}){return <button type="button" className="event-card" onClick={onClick}><EventCover key={event.cover_id} id={event.cover_id}/><strong>{event.name}</strong><span>{event.photo_count} фото{event.first_day?` · ${event.first_day}${event.last_day&&event.last_day!==event.first_day?` — ${event.last_day}`:''}`:''}</span></button>}
 
-export default function Events({onOpen,onError,onCreate,onAdd,initial,pins}:{initial?:PhotoEvent;pins:PinModel;onOpen:(p:Photo,id:number)=>void;onError:(s:string)=>void;onCreate:()=>void;onAdd:(id:number)=>void}){
+export default function Events({onOpen,onError,onCreate,onAdd,initial,pins,onCurrentChange}:{initial?:PhotoEvent;pins:PinModel;onOpen:(p:Photo,id:number)=>void;onError:(s:string)=>void;onCreate:()=>void;onAdd:(id:number)=>void;onCurrentChange:(id:number|null)=>void}){
  const [items,setItems]=useState<PhotoEvent[]>([]),[current,setCurrent]=useState<PhotoEvent|null>(initial??null),[photos,setPhotos]=useState<EventPhoto[]>([]),[busy,setBusy]=useState(false),[dialog,setDialog]=useState<'rename'|'cover'|'delete'|null>(null),[name,setName]=useState(''),[offset,setOffset]=useState(0);
+ const currentId=current?.id??null;
+ useEffect(()=>{
+   onCurrentChange(currentId);
+   return ()=>onCurrentChange(null);
+ },[currentId,onCurrentChange]);
  const scroll=useMemo(()=>({current:null as HTMLDivElement|null}),[]);
  const opening=useRef(0);
  async function refresh(){
