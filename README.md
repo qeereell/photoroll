@@ -4,7 +4,7 @@
 
 Личная фототека для Windows. Подключите папки с фотографиями и видео, найдите снимки по дате, человеку, месту или камере и соберите их в альбомы. Каталог и анализ работают на вашем компьютере.
 
-**[Скачать Photo Roll 0.2 для Windows x64](https://github.com/qeereell/photoroll/releases/download/v0.2.0/Photo-Roll-0.2.0-windows-x64.zip)** · [Что нового в 0.2](https://github.com/qeereell/photoroll/releases/tag/v0.2.0) · [Сообщить об ошибке](https://github.com/qeereell/photoroll/issues/new)
+**[Скачать Photo Roll 0.2.1 для Windows x64](https://github.com/qeereell/photoroll/releases/download/v0.2.1/Photo-Roll-0.2.1-windows-x64.zip)** · [Что нового в 0.2.1](https://github.com/qeereell/photoroll/releases/tag/v0.2.1) · [Сообщить об ошибке](https://github.com/qeereell/photoroll/issues/new)
 
 ## Что можно сделать
 
@@ -21,7 +21,7 @@
 
 Нужны Windows 10 или 11 x64 и Microsoft Edge WebView2 Runtime. Если на ПК нет WebView2, его можно установить со [страницы Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/).
 
-Если вы уже тестировали Photo Roll, закройте приложение перед заменой файлов переносимой папки. Проверка обновлений доступна в **«Настройки → Обновления»**.
+Для перехода с 0.2.0 закройте приложение и распакуйте ZIP 0.2.1 в новую папку. [Инструкция для существующей медиатеки](docs/release-notes-v0.2.1.md#как-перейти-с-020). Проверка обновлений доступна в **«Настройки → Обновления»**.
 
 ## Данные и карты
 
@@ -37,4 +37,4 @@ npm ci
 .\scripts\cargo.ps1 build --release --locked --package photobase-desktop
 ```
 
-Для полной переносимой упаковки используйте файлы зависимостей из ZIP выпуска. Таблица GeoNames, модели, FFmpeg и libmpv идут в переносимом комплекте вместе с уведомлениями о лицензиях. Скрипт `scripts/package_desktop.ps1 -LocalVideoTrial` использует проверенную версию libmpv.
+Для полной переносимой упаковки используйте файлы зависимостей из ZIP выпуска. Таблица GeoNames, модели и libmpv входят в переносимый комплект вместе с уведомлениями о лицензиях. При упаковке `scripts/package_desktop.ps1` проверяет SHA-256 libmpv.

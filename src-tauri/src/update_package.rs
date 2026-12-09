@@ -47,20 +47,6 @@ const REQUIRED: &[&str] = &[
     "places/geonames.sqlite",
     "places/LICENSE-GeoNames.txt",
     "places/manifest.json",
-    "video-codec/ffmpeg.exe",
-    "video-codec/LICENSE-FFmpeg-LGPL-3.0.txt",
-    "video-codec/SOURCE.txt",
-];
-const CODEC_DLLS: &[&str] = &[
-    "avcodec",
-    "avdevice",
-    "avfilter",
-    "avformat",
-    "avutil",
-    "swresample",
-    "swscale",
-];
-const NATIVE_VIDEO_FILES: &[&str] = &[
     "video-native/libmpv-2.dll",
     "video-native/COPYRIGHT-mpv.txt",
     "video-native/LICENSE-mpv-LGPL-2.1.txt",
@@ -70,18 +56,7 @@ const NATIVE_VIDEO_FILES: &[&str] = &[
 ];
 
 pub fn allowed(path: &str) -> bool {
-    path == MANIFEST || REQUIRED.contains(&path) || NATIVE_VIDEO_FILES.contains(&path) || codec_library(path).is_some()
-}
-
-fn codec_library(path: &str) -> Option<&str> {
-    let (library, number) = path
-        .strip_prefix("video-codec/")?
-        .strip_suffix(".dll")?
-        .split_once('-')?;
-    (CODEC_DLLS.contains(&library)
-        && (1..=4).contains(&number.len())
-        && number.bytes().all(|c| c.is_ascii_digit()))
-    .then_some(library)
+    path == MANIFEST || REQUIRED.contains(&path)
 }
 
 #[derive(Deserialize)]
@@ -180,7 +155,6 @@ pub fn unpack(archive: &Path, dest: &Path, version: &str) -> io::Result<Vec<Stri
                 "Photo Roll/",
                 "Photo Roll/face-assets/",
                 "Photo Roll/places/",
-                "Photo Roll/video-codec/",
                 "Photo Roll/video-native/",
             ]
             .contains(&name)
@@ -235,17 +209,7 @@ pub fn unpack(archive: &Path, dest: &Path, version: &str) -> io::Result<Vec<Stri
         }
         entries.push((path, index, size, entry.sha256));
     }
-    let native_count = NATIVE_VIDEO_FILES.iter().filter(|path| files.contains_key(**path)).count();
-    if total != parsed.total_bytes
-        || !REQUIRED.iter().all(|path| files.contains_key(*path))
-        || (native_count != 0 && native_count != NATIVE_VIDEO_FILES.len())
-        || !CODEC_DLLS.iter().all(|library| {
-            files
-                .keys()
-                .filter(|path| codec_library(path) == Some(*library))
-                .count()
-                == 1
-        })
+    if total != parsed.total_bytes || !REQUIRED.iter().all(|path| files.contains_key(*path))
     {
         return Err(invalid());
     }

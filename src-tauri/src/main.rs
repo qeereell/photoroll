@@ -9,7 +9,6 @@ mod screenshots;
 mod smart_folders;
 mod storage;
 mod video_shell;
-mod video_codec;
 mod videos;
 mod video_native;
 mod albums;
@@ -54,7 +53,6 @@ struct AppState {
     faces: Arc<photobase_faces::queue::Queue>,
     foreground: Arc<AtomicUsize>,
     video_media: Arc<tokio::sync::Semaphore>,
-    video_fallback: Arc<std::sync::Mutex<std::collections::HashMap<i64, Arc<std::sync::atomic::AtomicBool>>>>,
 }
 
 struct Foreground(Arc<AtomicUsize>);
@@ -786,7 +784,6 @@ fn main() {
                 faces: Arc::new(faces),
                 foreground,
                 video_media: Arc::new(tokio::sync::Semaphore::new(2)),
-                video_fallback: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             });
             Ok(())
         })
@@ -818,8 +815,6 @@ fn main() {
             video_native::video_native_bounds,
             video_native::video_native_control,
             video_native::video_native_stop,
-            videos::video_fallback_source,
-            videos::video_cancel_fallback,
             videos::video_action,
             screenshots::screenshot_count,
             screenshots::screenshot_list,

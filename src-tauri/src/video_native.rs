@@ -111,11 +111,7 @@ impl Mpv {
             (c"hwdec", "d3d11va"),
             (c"target-colorspace-hint", "auto"),
         ] {
-            let value = CString::new(value).map_err(error)?;
-            Self::check(
-                unsafe { (self.option)(self.handle, name.as_ptr(), value.as_ptr()) },
-                &name.to_string_lossy(),
-            )?;
+            self.option(name, value)?;
         }
         if std::env::args_os().any(|arg| arg == "--background-check") {
             Self::check(
@@ -136,6 +132,18 @@ impl Mpv {
             let _ =
                 unsafe { (self.option)(self.handle, c"gpu-shader-cache".as_ptr(), c"no".as_ptr()) };
         }
+        self.load(source)
+    }
+
+    fn option(&self, name: &CStr, value: &str) -> Result<(), String> {
+        let value = CString::new(value).map_err(error)?;
+        Self::check(
+            unsafe { (self.option)(self.handle, name.as_ptr(), value.as_ptr()) },
+            &name.to_string_lossy(),
+        )
+    }
+
+    fn load(&self, source: &Path) -> Result<(), String> {
         Self::check(unsafe { (self.initialize)(self.handle) }, "initialize")?;
         // Prefixing with file:// forces local file access and avoids protocol autodetection.
         let source = CString::new(format!("file://{}", source.to_string_lossy())).map_err(error)?;
@@ -193,6 +201,74 @@ impl Mpv {
         unsafe { (self.free)(value.cast()) };
         Some(string)
     }
+}
+
+fn library_path() -> std::io::Result<PathBuf> {
+    Ok(std::env::current_exe()?
+        .with_file_name("video-native")
+        .join("libmpv-2.dll"))
+}
+
+// The probe process is already bounded by the parent. libmpv writes a single
+// software-decoded frame without an audio device or player window.
+pub fn poster(source: &Path, output: &Path) -> Result<(), String> {
+    let directory = output.with_extension("frames");
+    let frame = directory.join("00000001.jpg");
+    std::fs::create_dir(&directory).map_err(error)?;
+    let library = library_path().map_err(error)?;
+    for second in ["1", "3", "0"] {
+        let result = (|| -> Result<(), String> {
+            let mpv = Mpv::open(&library)?;
+            for (name, value) in [
+                (c"config", "no"),
+                (c"load-scripts", "no"),
+                (c"ytdl", "no"),
+                (c"autoload-files", "no"),
+                (c"access-references", "no"),
+                (c"audio", "no"),
+                (c"sub", "no"),
+                (c"vo", "image"),
+                (c"vo-image-format", "jpg"),
+                (c"vo-image-outdir", &directory.to_string_lossy()),
+                (c"vf", "lavfi=[scale=512:512:force_original_aspect_ratio=decrease]"),
+                (c"frames", "1"),
+                (c"start", second),
+                (c"untimed", "yes"),
+            ] {
+                mpv.option(name, value)?;
+            }
+            mpv.load(source)?;
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                let event = unsafe { &*(mpv.wait)(mpv.handle, 0.1) };
+                if event.id == EVENT_END_FILE {
+                    return Ok(());
+                }
+            }
+            Err("Истекло время ожидания кадра libmpv".into())
+        })();
+        if result.is_ok() && visible_poster(&frame) {
+            return std::fs::rename(&frame, output).map_err(error);
+        }
+        let _ = std::fs::remove_file(&frame);
+    }
+    Err("libmpv не получил видимый кадр".into())
+}
+
+fn visible_poster(path: &Path) -> bool {
+    let Ok(image) = image::open(path) else { return false };
+    let rgb = image.to_rgb8();
+    if rgb.width() < 32 || rgb.height() < 32 {
+        return false;
+    }
+    let mut low = 255;
+    let mut high = 0;
+    for pixel in rgb.pixels().step_by(97) {
+        let brightness = ((u16::from(pixel[0]) + u16::from(pixel[1]) + u16::from(pixel[2])) / 3) as u8;
+        low = low.min(brightness);
+        high = high.max(brightness);
+    }
+    high > 12 && high.saturating_sub(low) > 8
 }
 
 impl Drop for Mpv {
@@ -359,10 +435,7 @@ pub fn video_native_start(
     volume: f64,
     bounds: Option<Bounds>,
 ) -> Result<(), String> {
-    let library: PathBuf = std::env::current_exe()
-        .map_err(error)?
-        .with_file_name("video-native")
-        .join("libmpv-2.dll");
+    let library = library_path().map_err(error)?;
     if !library.is_file() || !volume.is_finite() {
         return Err("Видеодвижок libmpv недоступен".into());
     }

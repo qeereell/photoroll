@@ -43,17 +43,15 @@ function Tile({video,onOpen}:{video:Video;onOpen:(v:Video)=>void}){
 }
 function Player({video,onClose,onChanged}:{video:Video;onClose:()=>void;onChanged:()=>void}){
   const ref=useRef<HTMLVideoElement>(null),frame=useRef<HTMLDivElement>(null);
-  const [source,setSource]=useState(''),[failure,setFailure]=useState(''),[error,setError]=useState(''),[favorite,setFavorite]=useState(video.favorite),[busy,setBusy]=useState(false),[ready,setReady]=useState(false),[full,setFull]=useState(false),[fullBusy,setFullBusy]=useState(false),[streaming,setStreaming]=useState(false),[playing,setPlaying]=useState(false),[position,setPosition]=useState(0),[duration,setDuration]=useState(0),[volume,setVolume]=useState(1),[visible,setVisible]=useState(true),[menu,setMenu]=useState(false);
-  const fallbackStarted=useRef(false),streamOffset=useRef(0),streamRequest=useRef(0),switchingSource=useRef(false);
+  const [source,setSource]=useState(''),[failure,setFailure]=useState(''),[error,setError]=useState(''),[favorite,setFavorite]=useState(video.favorite),[busy,setBusy]=useState(false),[ready,setReady]=useState(false),[full,setFull]=useState(false),[fullBusy,setFullBusy]=useState(false),[playing,setPlaying]=useState(false),[position,setPosition]=useState(0),[duration,setDuration]=useState(0),[volume,setVolume]=useState(1),[visible,setVisible]=useState(true),[menu,setMenu]=useState(false);
   const [nativeKey,setNativeKey]=useState<string|null>(null);
   const nativeSurface=useRef<HTMLDivElement>(null),nativeAttempted=useRef(false);
   const sound=useRef(1),dragging=useRef(false);
   const fullOperation=useRef<Promise<void>|null>(null),enteredFull=useRef(false),mounted=useRef(true),hideTimer=useRef<ReturnType<typeof setTimeout>|null>(null);
-  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;void videoApi.cancelFallback(video.id);if(enteredFull.current)void getCurrentWindow().setFullscreen(false).catch(()=>{});};},[video.id]);
+  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;if(enteredFull.current)void getCurrentWindow().setFullscreen(false).catch(()=>{});};},[video.id]);
   useEffect(()=>()=>{if(hideTimer.current)clearTimeout(hideTimer.current);},[]);
   useEffect(()=>{if(hideTimer.current)clearTimeout(hideTimer.current);if(playing&&!menu)hideTimer.current=setTimeout(()=>setVisible(false),2600);else setVisible(true);},[playing,menu]);
   function showControls(){setVisible(true);if(hideTimer.current)clearTimeout(hideTimer.current);if(playing&&!menu)hideTimer.current=setTimeout(()=>setVisible(false),2600);}
-  function fallback(startSeconds=0,restart=false){if(fallbackStarted.current&&!restart)return;const request=++streamRequest.current;switchingSource.current=true;fallbackStarted.current=true;streamOffset.current=startSeconds;setPosition(startSeconds);setSource('');setReady(false);setFailure('');setStreaming(true);void videoApi.fallback(video.id,startSeconds).then(url=>{if(mounted.current&&request===streamRequest.current)setSource(url);}).catch(e=>{if(mounted.current&&request===streamRequest.current){setStreaming(false);setFailure(`Не удалось открыть видеопоток: ${readableError(e)}`);}});}
   function useOriginalEngine(){
     if(nativeAttempted.current)return;
     nativeAttempted.current=true;
@@ -64,7 +62,7 @@ function Player({video,onClose,onChanged}:{video:Video;onClose:()=>void;onChange
     setNativeKey(crypto.randomUUID());
   }
   useEffect(()=>{
-    if(!source || ready || fallbackStarted.current)return;
+    if(!source || ready)return;
     const timer=setTimeout(useOriginalEngine,3000);
     return ()=>clearTimeout(timer);
   },[source,ready]);
@@ -81,7 +79,8 @@ function Player({video,onClose,onChanged}:{video:Video;onClose:()=>void;onChange
       void stop();
       setNativeKey(null);
       setPlaying(false);
-      fallback();
+      setReady(false);
+      setFailure('Не удалось воспроизвести этот ролик встроенным плеером.');
     };
     const poll=async()=>{
       try{
@@ -125,41 +124,12 @@ function Player({video,onClose,onChanged}:{video:Video;onClose:()=>void;onChange
   async function fullscreen(){if(fullOperation.current)return;setFullBusy(true);setError('');const operation=(async()=>{const value=!(await getCurrentWindow().isFullscreen());await getCurrentWindow().setFullscreen(value);if(!mounted.current&&value){await getCurrentWindow().setFullscreen(false);return;}enteredFull.current=value;setFull(value);})();fullOperation.current=operation;try{await operation;}catch(e){setError(readableError(e));}finally{fullOperation.current=null;setFullBusy(false);}}
   async function close(){try{await fullOperation.current?.catch(()=>{});if(enteredFull.current){await getCurrentWindow().setFullscreen(false);enteredFull.current=false;}onClose();}catch(e){setError(readableError(e));}}
   useEffect(()=>{let active=true;videoApi.source(video.id).then(p=>{if(active)setSource(assetUrl(p));}).catch(e=>{if(active)setFailure(readableError(e));});return()=>{active=false;};},[video.id]);
-  useEffect(()=>{
-    if(!source.startsWith('http://127.0.0.1:'))return;
-    const node=ref.current;if(!node)return;
-    const controller=new AbortController();const media=new MediaSource();const objectUrl=URL.createObjectURL(media);
-    node.src=objectUrl;
-    const open=async()=>{
-      try{
-        const buffer=media.addSourceBuffer('video/mp4; codecs="avc1.42E01F, mp4a.40.2"');
-        media.duration=(video.details?.duration_ms??0)/1000;
-        const response=await fetch(source,{signal:controller.signal});if(!response.ok||!response.body)throw new Error(`HTTP ${response.status}`);
-        const reader=response.body.getReader();let received=0;
-        while(true){
-          const {done,value}=await reader.read();if(done)break;
-          received+=value.byteLength;
-          await new Promise<void>((resolve,reject)=>{
-            const finish=()=>{buffer.removeEventListener('error',fail);resolve();};
-            const fail=()=>{buffer.removeEventListener('updateend',finish);reject(new Error('Ошибка декодирования сегмента'));};
-            buffer.addEventListener('updateend',finish,{once:true});buffer.addEventListener('error',fail,{once:true});
-            try{buffer.appendBuffer(value);}catch(e){buffer.removeEventListener('updateend',finish);buffer.removeEventListener('error',fail);reject(e);}
-          });
-        }
-        if(received<1024)throw new Error('Декодер не выдал видеокадры.');
-        if(media.readyState==='open')media.endOfStream();
-        setTimeout(()=>{if(!controller.signal.aborted&&mounted.current&&node.videoWidth===0)setFailure('Декодер не выдал видеокадры этого ролика.');},2000);
-      }catch(e){if(!controller.signal.aborted&&mounted.current)setFailure(`Не удалось воспроизвести видеопоток: ${e instanceof Error?e.message:readableError(e)}`);}
-    };
-    media.addEventListener('sourceopen',()=>void open(),{once:true});
-    return()=>{controller.abort();node.pause();node.removeAttribute('src');URL.revokeObjectURL(objectUrl);};
-  },[source,video.details?.duration_ms]);
   useEffect(()=>()=>{const node=ref.current;if(node){node.pause();node.removeAttribute('src');node.load();}},[]);
   function controlNative(control:NativeControl){
     if(nativeKey)void videoApi.controlNative(nativeKey,control).catch(e=>{if(mounted.current)setError(readableError(e));});
   }
   function toggle(){const v=ref.current;if(nativeKey)controlNative({type:'toggle'});else if(v?.paused)void v.play().catch(e=>setError(readableError(e)));else v?.pause();showControls();}
-  function seek(value:number){const v=ref.current;if(nativeKey)controlNative({type:'seek',value});else if(fallbackStarted.current){fallback(Math.max(0,Math.min(value,Math.max(0,duration-0.1))),true);}else if(v&&Number.isFinite(v.duration))v.currentTime=value;setPosition(value);showControls();}
+  function seek(value:number){const v=ref.current;if(nativeKey)controlNative({type:'seek',value});else if(v&&Number.isFinite(v.duration))v.currentTime=value;setPosition(value);showControls();}
   function setSound(value:number){const v=ref.current;if(v){v.volume=value;v.muted=value===0;}sound.current=value;if(nativeKey)controlNative({type:'volume',value});setVolume(value);showControls();}
   async function action(kind:'favorite'|'reveal'|'open'){setError('');setBusy(true);try{await videoApi.action(video.id,kind,kind==='favorite'?!favorite:null);if(kind==='favorite'){setFavorite(!favorite);onChanged();}}catch(e){setError(readableError(e));}finally{setBusy(false);}}
   const d=video.details;
@@ -174,9 +144,24 @@ function Player({video,onClose,onChanged}:{video:Video;onClose:()=>void;onChange
       if(event.key==='ArrowLeft'||event.key==='ArrowRight'){event.preventDefault();event.stopPropagation();seek(Math.max(0,Math.min(duration,position+(event.key==='ArrowRight'?5:-5))));}
       if(event.key==='f'||event.key==='F'){event.preventDefault();void fullscreen();}
     }}>
-      {source&&!failure&&<video ref={ref} src={source.startsWith('http://127.0.0.1:')?undefined:source} preload="auto" playsInline tabIndex={0} aria-label="Видеоплеер" onLoadedMetadata={event=>{switchingSource.current=false;if(!fallbackStarted.current)setDuration(event.currentTarget.duration);}} onTimeUpdate={event=>setPosition(streamOffset.current+event.currentTarget.currentTime)} onDurationChange={event=>{if(!fallbackStarted.current)setDuration(event.currentTarget.duration);}} onPlay={()=>{setPlaying(true);showControls();}} onPause={()=>{setPlaying(false);setVisible(true);}} onLoadedData={event=>{if(event.currentTarget.videoWidth===0||event.currentTarget.videoHeight===0){if(fallbackStarted.current)setFailure('Не удалось декодировать видеокадры этого ролика.');else useOriginalEngine();}else{event.currentTarget.volume=sound.current;event.currentTarget.muted=sound.current===0;setReady(true);setStreaming(false);if(fallbackStarted.current)setDuration((video.details?.duration_ms??0)/1000);void event.currentTarget.play().catch(()=>{});}}} onPlaying={event=>{if(event.currentTarget.videoWidth===0){if(fallbackStarted.current)setFailure('Видео воспроизводится без изображения.');else useOriginalEngine();}}} onError={event=>{if(switchingSource.current||!event.currentTarget.currentSrc)return;if(fallbackStarted.current)setFailure('Не удалось воспроизвести видеопоток.');else useOriginalEngine();}} />}
+      {source&&!failure&&<video ref={ref} src={source} preload="auto" playsInline tabIndex={0} aria-label="Видеоплеер"
+        onTimeUpdate={event=>setPosition(event.currentTarget.currentTime)}
+        onDurationChange={event=>setDuration(event.currentTarget.duration)}
+        onPlay={()=>{setPlaying(true);showControls();}}
+        onPause={()=>{setPlaying(false);setVisible(true);}}
+        onLoadedData={event=>{
+          const node=event.currentTarget;
+          if(!node.videoWidth || !node.videoHeight){useOriginalEngine();return;}
+          node.volume=sound.current;
+          node.muted=sound.current===0;
+          setReady(true);
+          void node.play().catch(()=>{});
+        }}
+        onPlaying={event=>{if(!event.currentTarget.videoWidth)useOriginalEngine();}}
+        onError={useOriginalEngine}
+      />}
       {nativeKey&&<div className="video-native-surface" ref={nativeSurface} data-session={nativeKey} role="img" aria-label="Видеокадр"/>}
-      {failure?<div className="video-playback-error" role="status"><Film size={40}/><h3>Встроенный просмотр недоступен</h3><p>{failure}</p><button type="button" disabled={busy} onClick={()=>void action('open')}><ExternalLink size={18}/>Открыть в системе</button></div>:!ready&&<p className="video-player-loading" role="status">{streaming?'Открываем видеопоток…':'Открываем видео…'}</p>}
+      {failure?<div className="video-playback-error" role="status"><Film size={40}/><h3>Встроенный просмотр недоступен</h3><p>{failure}</p><button type="button" disabled={busy} onClick={()=>void action('open')}><ExternalLink size={18}/>Открыть в системе</button></div>:!ready&&<p className="video-player-loading" role="status">Открываем видео…</p>}
       <div className="video-top-actions"><details className="video-more" open={menu} onToggle={event=>setMenu(event.currentTarget.open)}><summary aria-label="Сведения и действия" title="Сведения и действия"><MoreHorizontal size={20}/></summary><div className="video-more-content"><p>{durationLabel(d?.duration_ms)} · {formatBytes(video.size_bytes)}{d?.width&&d?.height?` · ${d.width} × ${d.height}`:''}{d?.frame_rate?` · ${d.frame_rate.toLocaleString('ru-RU')} кадр/с`:''}</p>{d?.taken_at&&<p>Дата из метаданных: {d.taken_at.replace('T',' ').replace('Z',' UTC')}{d.camera?` · ${d.camera}`:''}</p>}{d?.issue&&<p>{d.issue}</p>}<div className="video-player-actions"><button type="button" disabled={busy} aria-pressed={favorite} onClick={()=>void action('favorite')}><Heart size={18} fill={favorite?'currentColor':'none'}/>{favorite?'Убрать из избранного':'В избранное'}</button><button type="button" disabled={busy} onClick={()=>void action('open')}><ExternalLink size={18}/>Открыть в системе</button><button type="button" disabled={busy} onClick={()=>void action('reveal')}><FolderOpen size={18}/>Показать в Проводнике</button></div></div></details><button type="button" className="video-close" aria-label="Закрыть видео" onClick={()=>void close()}>×</button></div>
       <div className="video-island" role="group" aria-label="Управление видео">
         <button type="button" aria-label={playing ? 'Пауза' : 'Воспроизвести'} disabled={!ready} onClick={toggle}>
@@ -189,17 +174,12 @@ function Player({video,onClose,onChanged}:{video:Video;onClose:()=>void;onChange
           disabled={!ready || seekMax <= 0} aria-label="Перемотка"
           onChange={event=>{
             const value = Number(event.currentTarget.value);
-            if (fallbackStarted.current || dragging.current) setPosition(value);
+            if (dragging.current) setPosition(value);
             else seek(value);
           }}
           onPointerDown={()=>{dragging.current=Boolean(nativeKey);}}
           onPointerCancel={()=>{dragging.current=false;}}
-          onPointerUp={event=>{if (fallbackStarted.current || dragging.current) seek(Number(event.currentTarget.value));dragging.current=false;}}
-          onKeyUp={event=>{
-            if (fallbackStarted.current && ['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','PageUp','PageDown'].includes(event.key)) {
-              seek(Number(event.currentTarget.value));
-            }
-          }}
+          onPointerUp={event=>{if (dragging.current) seek(Number(event.currentTarget.value));dragging.current=false;}}
         />
         <span className="video-time">{Number.isFinite(duration) ? durationLabel(duration * 1000) : '—:—'}</span>
         <button type="button" aria-label={volume === 0 ? 'Включить звук' : 'Выключить звук'} onClick={()=>setSound(volume === 0 ? 1 : 0)}>

@@ -198,8 +198,8 @@ pub fn probe(path: &Path, output: &Path) -> Details {
         result
     }
 }
-unsafe fn read(path: &Path, output: &Path) -> Details {
-    let text = shell_path(path);
+unsafe fn read(source: &Path, output: &Path) -> Details {
+    let text = shell_path(source);
     let encoded = wide(&text);
     let path = PCWSTR(encoded.as_ptr());
     let mut d = Details::default();
@@ -230,8 +230,10 @@ unsafe fn read(path: &Path, output: &Path) -> Details {
             )
         }
     }
-    if poster(path, output).is_err() && poster_from_video(path, output).is_err()
-        && crate::video_codec::poster(Path::new(&text), output).is_err() {
+    if poster(path, output).is_err()
+        && poster_from_video(path, output).is_err()
+        && crate::video_native::poster(source, output).is_err()
+    {
         d.poster_issue = Some("Постер недоступен: декодер не получил видимый кадр этого видео.".into());
     }
     d

@@ -22,8 +22,6 @@ export const videoApi={
   nativeBounds:(key:string,bounds:NativeBounds|null)=>invoke<void>('video_native_bounds',{key,bounds}),
   controlNative:(key:string,control:NativeControl)=>invoke<void>('video_native_control',{key,control}),
   stopNative:(key:string)=>invoke<void>('video_native_stop',{key}),
-  fallback:(id:number,startSeconds=0)=>invoke<string>('video_fallback_source',{id,startSeconds}),
-  cancelFallback:(id:number)=>invoke<void>('video_cancel_fallback',{id}),
   action:(id:number,action:'favorite'|'open'|'reveal',value:boolean|null=null)=>invoke<void>('video_action',{id,action,value}),
 };
 export function durationLabel(ms:number|null|undefined){if(ms==null)return 'Длительность неизвестна';const seconds=Math.floor(ms/1000);return seconds>=3600?`${Math.floor(seconds/3600)}:${String(Math.floor(seconds/60)%60).padStart(2,'0')}:${String(seconds%60).padStart(2,'0')}`:`${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}`;}

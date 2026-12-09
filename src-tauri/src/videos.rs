@@ -4,7 +4,6 @@ use serde::Serialize;
 use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Arc, atomic::{AtomicBool, Ordering}},
     time::{Duration, Instant},
 };
 use tauri::{Manager, State};
@@ -61,6 +60,9 @@ pub fn prepare(database: &Path, cache: &Path, v: &catalog::Video) -> Result<cata
     })();
     let _ = std::fs::remove_file(&temp);
     let _ = std::fs::remove_file(&json);
+    let frames = temp.with_extension("frames");
+    let _ = std::fs::remove_file(frames.join("00000001.jpg"));
+    let _ = std::fs::remove_dir(frames);
     let details = result.unwrap_or_else(|e| catalog::Details {
         issue: Some(e.to_string()),
         poster_issue: Some("Постер недоступен".into()),
@@ -143,47 +145,6 @@ pub async fn video_source(
     })
     .await
     .map_err(error)?
-}
-#[tauri::command]
-pub async fn video_fallback_source(
-    state: State<'_, AppState>,
-    id: i64,
-    start_seconds: f64,
-) -> std::result::Result<String, String> {
-    let db = state.database.clone();
-    let jobs = state.video_fallback.clone();
-    let cancelled = Arc::new(AtomicBool::new(false));
-    {
-        let mut map = jobs.lock().map_err(error)?;
-        if let Some(old) = map.insert(id, cancelled.clone()) { old.store(true, Ordering::Relaxed); }
-    }
-    let permit = state.video_media.clone().acquire_owned().await.map_err(error)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let result = (|| {
-            let v = catalog::get(&db, id).map_err(error)?;
-            catalog::verify(&v).map_err(error)?;
-            let done_jobs = jobs.clone();
-            let done_flag = cancelled.clone();
-            crate::video_codec::playback(v, start_seconds, cancelled.clone(), move || {
-                drop(permit);
-                if let Ok(mut map) = done_jobs.lock() {
-                    if map.get(&id).is_some_and(|flag| Arc::ptr_eq(flag, &done_flag)) { map.remove(&id); }
-                }
-            }).map_err(error)
-        })();
-        if result.is_err() {
-            if let Ok(mut map) = jobs.lock() {
-                if map.get(&id).is_some_and(|flag| Arc::ptr_eq(flag, &cancelled)) { map.remove(&id); }
-            }
-        }
-        result
-    }).await.map_err(error)?
-}
-#[tauri::command]
-pub fn video_cancel_fallback(state: State<'_, AppState>, id: i64) {
-    if let Ok(map) = state.video_fallback.lock() {
-        if let Some(flag) = map.get(&id) { flag.store(true, Ordering::Relaxed); }
-    }
 }
 #[tauri::command]
 pub async fn video_action(

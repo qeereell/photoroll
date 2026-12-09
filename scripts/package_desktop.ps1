@@ -1,45 +1,53 @@
 param(
     [string]$OutputDirectory = 'artifacts/desktop/Photo Roll',
-    [string]$Executable = 'target/release/photobase-desktop.exe',
-    [switch]$LocalVideoTrial
+    [string]$Executable = 'target/release/photobase-desktop.exe'
 )
 $ErrorActionPreference = 'Stop'
 $projectDirectory = Split-Path -Parent $PSScriptRoot
 $output = [IO.Path]::GetFullPath((Join-Path $projectDirectory $OutputDirectory))
 $version = (Get-Content -Raw -LiteralPath (Join-Path $projectDirectory 'src-tauri/tauri.conf.json') | ConvertFrom-Json).version
-$compiled = Get-Item -LiteralPath (Join-Path $projectDirectory $Executable)
+$compiledPath = if ([IO.Path]::IsPathRooted($Executable)) { $Executable } else { Join-Path $projectDirectory $Executable }
+$compiled = Get-Item -LiteralPath $compiledPath
 if ($compiled.VersionInfo.FileVersion -ne $version) { throw 'Photo Roll.exe version does not match tauri.conf.json' }
 New-Item -ItemType Directory -Force $output | Out-Null
 & (Join-Path $PSScriptRoot 'prepare_face_assets.ps1') -Destination (Join-Path $OutputDirectory 'face-assets')
-Copy-Item -LiteralPath (Join-Path $projectDirectory $Executable) -Destination (Join-Path $output 'Photo Roll.exe') -Force
-$codecOutput = Join-Path $output 'video-codec'
-New-Item -ItemType Directory -Force $codecOutput | Out-Null
-Copy-Item -LiteralPath (Join-Path $projectDirectory 'assets/video-codec/ffmpeg.exe') -Destination $codecOutput -Force
-Get-ChildItem -LiteralPath (Join-Path $projectDirectory 'assets/video-codec') -Filter '*.dll' | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $codecOutput -Force }
-Copy-Item -LiteralPath (Join-Path $projectDirectory 'assets/video-codec/LICENSE-FFmpeg-LGPL-3.0.txt') -Destination $codecOutput -Force
-Copy-Item -LiteralPath (Join-Path $projectDirectory 'assets/video-codec/SOURCE.txt') -Destination $codecOutput -Force
+Copy-Item -LiteralPath $compiled.FullName -Destination (Join-Path $output 'Photo Roll.exe') -Force
+
+# These are the exact filenames shipped by the previous fallback package.
+function Remove-LegacyVideoFiles([string]$Directory) {
+    $legacy = Get-Item -LiteralPath (Join-Path $Directory 'video-codec') -Force -ErrorAction SilentlyContinue
+    if (-not $legacy) { return }
+    if (-not $legacy.PSIsContainer -or ($legacy.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Unexpected path at $($legacy.FullName)"
+    }
+    $names = @('ffmpeg.exe', 'LICENSE-FFmpeg-LGPL-3.0.txt', 'SOURCE.txt', 'avcodec-62.dll',
+        'avdevice-62.dll', 'avfilter-11.dll', 'avformat-62.dll', 'avutil-60.dll', 'swresample-6.dll', 'swscale-9.dll')
+    foreach ($name in $names) {
+        $file = Get-Item -LiteralPath (Join-Path $legacy.FullName $name) -Force -ErrorAction SilentlyContinue
+        if ($file -and -not $file.PSIsContainer -and -not ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            Remove-Item -LiteralPath $file.FullName
+        }
+    }
+    if (@(Get-ChildItem -LiteralPath $legacy.FullName -Force).Count -eq 0) {
+        Remove-Item -LiteralPath $legacy.FullName
+    }
+}
+Remove-LegacyVideoFiles $output
+if (Test-Path -LiteralPath (Join-Path $output 'video-codec')) {
+    throw 'The portable output contains other files in video-codec. Use a clean output directory.'
+}
 $nativeSource = Join-Path $projectDirectory 'assets/video-native'
 $nativeOutput = Join-Path $output 'video-native'
 $nativeFiles = @('libmpv-2.dll', 'COPYRIGHT-mpv.txt', 'LICENSE-mpv-LGPL-2.1.txt',
     'LICENSE-FFmpeg-LGPL-3.0.txt', 'LICENSE-FFmpeg-GPL-3.0.txt', 'SOURCE.txt')
-if ($LocalVideoTrial) {
-    $mpv = Join-Path $nativeSource 'libmpv-2.dll'
-    if ((Get-FileHash -LiteralPath $mpv -Algorithm SHA256).Hash -ne
-        '25d731c8be2539b2400207d3fa872fd5a36b4d5e9aa930cd2282de1f9c9e16b1') {
-        throw 'Unexpected libmpv binary for the local Photo Roll trial.'
-    }
-    New-Item -ItemType Directory -Force $nativeOutput | Out-Null
-    foreach ($name in $nativeFiles) {
-        Copy-Item -LiteralPath (Join-Path $nativeSource $name) -Destination $nativeOutput -Force
-    }
-} elseif (Test-Path -LiteralPath $nativeOutput) {
-    foreach ($name in $nativeFiles) {
-        $stagedFile = Join-Path $nativeOutput $name
-        if (Test-Path -LiteralPath $stagedFile -PathType Leaf) { Remove-Item -LiteralPath $stagedFile }
-    }
-    if (@(Get-ChildItem -LiteralPath $nativeOutput -Force).Count -eq 0) {
-        Remove-Item -LiteralPath $nativeOutput
-    }
+$mpv = Join-Path $nativeSource 'libmpv-2.dll'
+if ((Get-FileHash -LiteralPath $mpv -Algorithm SHA256).Hash -ne
+    '25d731c8be2539b2400207d3fa872fd5a36b4d5e9aa930cd2282de1f9c9e16b1') {
+    throw 'Unexpected libmpv binary for the Photo Roll distribution.'
+}
+New-Item -ItemType Directory -Force $nativeOutput | Out-Null
+foreach ($name in $nativeFiles) {
+    Copy-Item -LiteralPath (Join-Path $nativeSource $name) -Destination $nativeOutput -Force
 }
 $placesOutput = Join-Path $output 'places'
 New-Item -ItemType Directory -Force $placesOutput | Out-Null
@@ -50,7 +58,7 @@ Copy-Item -LiteralPath (Join-Path $projectDirectory 'src/assets/fonts/manrope-OF
 @'
 Photo Roll — фотографии и видео
 
-Запуск: Photo Roll.exe. Папка face-assets и DLL рядом с приложением должны сохранять своё расположение.
+Запуск: Photo Roll.exe. Папки face-assets, video-native, places и DLL рядом с приложением должны сохранять своё расположение.
 Настройки → Помощь → Нашли ошибку? открывает черновик письма. Здесь же можно скопировать адрес и шаблон для веб-почты или открыть Telegram.
 Портреты: раскройте стопку похожих снимков и выберите «Связать версии портрета». В просмотрщике можно переключать версии, выбирать вариант для ленты и разъединять файлы через сведения о фотографии.
 Настройки → Обновления: нажмите «Проверить обновления», чтобы увидеть версию, дату и описание последнего стабильного выпуска. Если выпуск поддерживает установку из программы, нажмите «Установить обновление и перезапустить». Photo Roll скачает полный комплект и перезапустится после проверки. Страница на GitHub доступна отдельной кнопкой.
@@ -92,10 +100,10 @@ Photo Roll — фотографии и видео
 Видео: MP4, MOV, M4V, MKV из подключённых папок; для существующих источников нажмите «Обновить видео» в разделе «Видео».
 Ролики хранятся в отдельном каталоге и не участвуют в анализе фотографий, лиц, стопок и Smart-папок.
 Доступны даты из метаданных, постеры, длительность, размер, фильтры, избранное и встроенный плеер.
-При отказе WebView2 Photo Roll пробует воспроизвести исходник через libmpv, если в комплекте есть папка video-native. При отказе обоих способов используется локальный поток FFmpeg. В меню плеера есть системное открытие.
+Если WebView2 не воспроизводит ролик, Photo Roll пробует открыть оригинал через libmpv. Если встроенный просмотр недоступен, выберите «Открыть в системе». Эта команда также доступна в меню плеера.
 Пробел — пауза, стрелки — 5 секунд. Для полного экрана используйте кнопку на контрастной панели.
-Неизвестные метаданные не заменяются датами файлов. Постеры берутся из Windows Shell, Media Foundation или комплектного FFmpeg.
-FFmpeg LGPL v3: video-codec/LICENSE-FFmpeg-LGPL-3.0.txt. Сборка BtbN n8.1.3-34-ga35157abb9-20261110; исходники и конфигурация: https://github.com/BtbN/FFmpeg-Builds и https://ffmpeg.org/download.html.
+Неизвестные метаданные не заменяются датами файлов. Постеры берутся из Windows Shell, Media Foundation или libmpv.
+Лицензии libmpv и встроенных библиотек FFmpeg, сведения об исходниках и сборке находятся в video-native.
 Для уже обработанного видео без постера обновите подключённые папки в разделе «Видео». Photo Roll повторит попытку получить кадр при сканировании; результат зависит от установленных системных декодеров.
 В разделе «Альбомы» доступны ручные подборки фотографий с обложкой.
 В разделе «Дубль» нажмите «Сканировать дубликаты», чтобы найти точные копии среди фотографий из подключённых папок. Поиск можно отменить.
@@ -107,6 +115,8 @@ FFmpeg LGPL v3: video-codec/LICENSE-FFmpeg-LGPL-3.0.txt. Сборка BtbN n8.1.
 WebView2 — системная зависимость Tauri; эта переносная сборка не включает его установщик.
 VC runtime включён рядом с EXE. Лицензии моделей и ONNX Runtime — в face-assets; VC — в LICENSE-vc-runtime.txt.
 Это переносимая версия. Распакуйте весь ZIP в одну папку.
+Переход с 0.2.0: закройте Photo Roll, распакуйте ZIP 0.2.1 в новую папку и запустите Photo Roll.exe оттуда.
+Стандартная медиатека откроется под той же учётной записью Windows. При запуске с --data-dir укажите прежнюю папку медиатеки абсолютным путём.
 '@ | Set-Content -LiteralPath (Join-Path $output 'README.txt') -Encoding utf8
 Get-Content -Raw -LiteralPath (Join-Path $projectDirectory 'src/assets/leaflet-LICENSE.txt') |
     Add-Content -LiteralPath (Join-Path $output 'README.txt') -Encoding utf8
@@ -150,16 +160,12 @@ Get-ChildItem -LiteralPath $placesOutput -File | ForEach-Object { Copy-RootDepen
 Get-ChildItem -LiteralPath $output -Filter '*.dll' | ForEach-Object {
     Copy-RootDependency $_.FullName (Join-Path $projectDirectory $_.Name)
 }
-$rootCodec = Join-Path $projectDirectory 'video-codec'
-New-Item -ItemType Directory -Force $rootCodec | Out-Null
-Get-ChildItem -LiteralPath $codecOutput -File | ForEach-Object { Copy-RootDependency $_.FullName (Join-Path $rootCodec $_.Name) }
-if ($LocalVideoTrial) {
-    $rootNative = Join-Path $projectDirectory 'video-native'
-    New-Item -ItemType Directory -Force $rootNative | Out-Null
-    foreach ($name in $nativeFiles) {
-        Copy-RootDependency (Join-Path $nativeOutput $name) (Join-Path $rootNative $name)
-    }
+$rootNative = Join-Path $projectDirectory 'video-native'
+New-Item -ItemType Directory -Force $rootNative | Out-Null
+foreach ($name in $nativeFiles) {
+    Copy-RootDependency (Join-Path $nativeOutput $name) (Join-Path $rootNative $name)
 }
+Remove-LegacyVideoFiles $projectDirectory
 foreach ($name in @('README.txt', 'distribution-manifest.json')) {
     Copy-RootDependency (Join-Path $output $name) (Join-Path $projectDirectory $name)
 }
