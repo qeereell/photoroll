@@ -1,4 +1,4 @@
-use crate::{error, AppState};
+use crate::{error, LibraryState};
 use libloading::os::windows::Library;
 use photobase_core::videos as catalog;
 use serde::{Deserialize, Serialize};
@@ -428,7 +428,7 @@ fn run(
 #[tauri::command]
 pub fn video_native_start(
     window: WebviewWindow,
-    app: State<'_, AppState>,
+    app: LibraryState<'_>,
     engine: State<'_, NativeVideo>,
     id: i64,
     key: String,

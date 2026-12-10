@@ -52,6 +52,8 @@ pub struct PhotoItem {
     pub path: PathBuf,
     pub size_bytes: u64,
     pub modified_ns: String,
+    #[serde(skip)]
+    pub source_stamp: Option<crate::source_stamp::SourceStamp>,
     pub content_revision: i64,
     pub favorite: bool,
     pub details: Option<PhotoDetails>,
@@ -78,6 +80,7 @@ pub struct GalleryQuery {
     pub offset: u64,
     pub limit: u32,
     pub search: String,
+    pub search_content: bool,
     pub favorite_only: bool,
     pub oldest_first: bool,
     pub root_id: Option<i64>,
@@ -109,7 +112,7 @@ const FILTER_JOINS: &str = " LEFT JOIN photo_preferences f ON f.photo_id=p.id ";
 fn columns() -> String {
     format!("{COLUMNS},(SELECT CASE WHEN pp.blurred_id=p.id THEN pp.sharp_id ELSE pp.blurred_id END
         FROM portrait_pairs pp {} WHERE pp.blurred_id=p.id OR pp.sharp_id=p.id)",
-        crate::portraits::CURRENT)
+        crate::portraits::CURRENT) + ",p.source_stamp"
 }
 
 fn unsigned(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<u64> {
@@ -146,6 +149,7 @@ fn photo_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PhotoItem> {
         path: PathBuf::from(row.get::<_, String>(1)?),
         size_bytes: unsigned(row, 2)?,
         modified_ns: row.get(3)?,
+        source_stamp: row.get(16)?,
         content_revision: row.get(4)?,
         favorite: row.get(5)?,
         details,
@@ -233,7 +237,7 @@ fn filtered(
         sql.push(')');
     }
     if !query.search.trim().is_empty() {
-        sql.push_str(" AND p.path LIKE ? ESCAPE '\\'");
+        sql.push_str(" AND (p.path LIKE ? ESCAPE '\\'");
         args.push(
             format!(
                 "%{}%",
@@ -246,6 +250,14 @@ fn filtered(
             )
             .into(),
         );
+        if let Some(mask) = query.search_content.then(|| crate::objects::search_mask(&query.search)).flatten() {
+            sql.push_str(" OR EXISTS(SELECT 1 FROM photo_objects o WHERE o.photo_id=p.id
+                AND o.revision=p.content_revision AND o.pipeline=? AND (o.labels & ?)=?)");
+            args.push(crate::objects::PIPELINE.into());
+            args.push(mask.into());
+            args.push(mask.into());
+        }
+        sql.push(')');
     }
     if let Some(day) = &query.capture_day {
         sql.push_str(" AND g.capture_day=?");
@@ -463,12 +475,12 @@ fn list_stacked(database: &Path, query: &GalleryQuery) -> Result<PhotoPage> {
     let items = stmt
         .query_map(rusqlite::params_from_iter(args.iter()), |r| {
             let mut p = photo_row(r)?;
-            if let Some(id) = r.get::<_, Option<i64>>(16)? {
+            if let Some(id) = r.get::<_, Option<i64>>(17)? {
                 p.stack = Some(crate::stacks::StackInfo {
                     id,
-                    total: unsigned(r, 17)?,
-                    matching: unsigned(r, 18)?,
-                    cover_id: r.get(19)?,
+                    total: unsigned(r, 18)?,
+                    matching: unsigned(r, 19)?,
+                    cover_id: r.get(20)?,
                 });
             }
             Ok(p)

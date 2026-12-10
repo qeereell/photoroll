@@ -84,7 +84,8 @@ export default function App(){
   useEffect(()=>{let active=true;videoApi.count().then(n=>{if(active)setVideoCount(n);}).catch(()=>{});return()=>{active=false;};},[revision]);
   useEffect(()=>{let active=true;api.screenshotCount().then(n=>{if(active)setScreenshotCount(n);}).catch(()=>{});return()=>{active=false;};},[revision]);
   const smart=useSmartFolders({filters,search,favoriteOnly:view==='favorites',root:rootId?{id:rootId,label:roots.find(r=>r.id===rootId)?.path??''}:null,revision:`${revision}:${view}`,apply:r=>{setFilters(rulesFilters(r));setSearch(r.search);setDebounced(r.search);setRootId(r.root?.id??null);setView(r.favorite_only?'favorites':'all');setMobile(false);setPhoto(null);}});
-  const galleryQuery={collapse_portraits:true,hide_screenshots:hideScreenshots,people_epoch:smart.rules.people_epoch,root_path:smart.selected?smart.rules.root?.label??null:null,group_similar:groupSimilar,search:debounced,favorite_only:view==='favorites',oldest_first:oldest,root_id:rootId,person_ids:filters.people.map(p=>p.id),year:filters.year,month:filters.month,camera:filters.camera?.value??null,place_id:filters.place?Number(filters.place.value):null};
+  const searchContent=!smart.selected&&(view==='home'||view==='all'||view==='favorites');
+  const galleryQuery={collapse_portraits:true,hide_screenshots:hideScreenshots,people_epoch:smart.rules.people_epoch,root_path:smart.selected?smart.rules.root?.label??null:null,group_similar:groupSimilar,search:debounced,search_content:searchContent,favorite_only:view==='favorites',oldest_first:oldest,root_id:rootId,person_ids:filters.people.map(p=>p.id),year:filters.year,month:filters.month,camera:filters.camera?.value??null,place_id:filters.place?Number(filters.place.value):null};
   const [theme,setTheme]=useState<'light'|'dark'>(()=>localStorage.getItem('photobase-theme')==='dark'?'dark':'light');
   const [accent,setAccent]=useState<Accent>(defaultAccent);
   const [settings,setSettings]=useState(false);const [settingsTab,setSettingsTab]=useState<(typeof settingsTabs)[number]>('appearance');
@@ -294,7 +295,7 @@ export default function App(){
     }}>{nav}</aside>
     {mobile&&<button type="button" className="sidebar-backdrop" aria-label="Закрыть меню" onClick={()=>setMobile(false)}/>}
     <main className="main-area"><header className="topbar"><button ref={mobileMenuRef} type="button" className="icon-button mobile-menu" aria-label="Открыть меню" aria-controls="main-sidebar" aria-expanded={mobile} onClick={()=>setMobile(!mobile)}><Menu size={20}/></button>
-      {view!=='memory'&&view!=='people'&&view!=='scan'&&view!=='albums'&&view!=='duplicates'&&<label className="search-box" data-guide="search"><Search size={19}/><input disabled={smart.pending} name="search" aria-label="Поиск по имени файла или папке" placeholder="Имя файла или папка" value={search} onChange={event=>setSearch(event.target.value)}/>{search&&<button type="button" className="icon-button compact" aria-label="Очистить поиск" disabled={smart.pending} onClick={()=>setSearch('')}><X size={16}/></button>}</label>}
+      {view!=='memory'&&view!=='people'&&view!=='scan'&&view!=='albums'&&view!=='duplicates'&&<label className="search-box" data-guide="search"><Search size={19}/><input disabled={smart.pending} name="search" aria-label="Поиск по имени файла или папке" aria-description={searchContent?'После анализа объектов можно искать по содержимому: собака, кошка, дерево, небо.':undefined} placeholder={searchContent?'Файл, папка или содержимое':'Имя файла или папка'} value={search} onChange={event=>setSearch(event.target.value)}/>{search&&<button type="button" className="icon-button compact" aria-label="Очистить поиск" disabled={smart.pending} onClick={()=>setSearch('')}><X size={16}/></button>}</label>}
       <button type="button" onClick={addFolder} disabled={scanning||picking}><FolderPlus size={18}/>Добавить папку</button>
     </header>
     {memoryQuery&&memory?<>
@@ -371,7 +372,7 @@ export default function App(){
         <div id="settings-storage-panel" role="tabpanel" aria-labelledby="settings-storage-tab" className="settings-content storage-settings-panel">
           <StorageSettings
             dataDirectory={dataDir}
-            scanning={scanning}
+            scanning={isOverallActive}
             onReset={()=>{
               smart.reset();resetFaceImages();navigation.current++;setPinRoute(null);
               setRoots([]);

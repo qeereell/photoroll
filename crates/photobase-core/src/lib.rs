@@ -17,7 +17,10 @@ pub mod pins;
 pub mod portraits;
 mod gallery_schema;
 pub mod geography;
+pub mod objects;
 pub mod screenshots;
+mod scan_entries;
+pub mod source_stamp;
 pub mod smart_folders;
 pub mod stacks;
 pub mod videos;
@@ -124,11 +127,7 @@ fn timestamp_ms() -> i64 {
 }
 
 fn modified_key(metadata: &Metadata) -> std::io::Result<String> {
-    let modified = metadata.modified()?;
-    Ok(match modified.duration_since(UNIX_EPOCH) {
-        Ok(duration) => duration.as_nanos().to_string(),
-        Err(error) => format!("-{}", error.duration().as_nanos()),
-    })
+    Ok(source_stamp::modified_key(metadata.modified()?))
 }
 
 fn is_reparse_point(metadata: &Metadata) -> bool {
@@ -189,6 +188,10 @@ fn initialize(connection: &Connection) -> Result<()> {
     }
     videos::initialize(connection)?;
     portraits::migrate(connection)?;
+    objects::migrate(connection)?;
+    if version >= 2 {
+        initialize_source_stamp(connection)?;
+    }
     if version == 4 {
         return catalog::places::migrate(connection);
     }
@@ -232,6 +235,7 @@ fn initialize(connection: &Connection) -> Result<()> {
              path TEXT NOT NULL UNIQUE,
              size_bytes INTEGER NOT NULL,
              modified_ns TEXT NOT NULL,
+             source_stamp BLOB,
              content_revision INTEGER NOT NULL DEFAULT 1,
              metadata_state TEXT NOT NULL DEFAULT 'pending'
          );
@@ -261,10 +265,29 @@ fn initialize(connection: &Connection) -> Result<()> {
          PRAGMA user_version = 2;
          COMMIT;",
     )?;
+    initialize_source_stamp(connection)?;
     gallery_schema::migrate(connection)?;
     stacks::migrate(connection)?;
     screenshots::migrate(connection)?;
     catalog::places::migrate(connection)
+}
+
+fn initialize_source_stamp(connection: &Connection) -> Result<()> {
+    // An additive column keeps catalogs readable by earlier 0.2.2 builds.
+    let exists = || connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('photos') WHERE name='source_stamp')",
+        [],
+        |row| row.get::<_, bool>(0),
+    );
+    if !exists()? {
+        if let Err(error) = connection.execute("ALTER TABLE photos ADD COLUMN source_stamp BLOB", []) {
+            // Another connection can initialize the same catalog concurrently.
+            if !exists()? {
+                return Err(error.into());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn record_file(
@@ -272,7 +295,7 @@ fn record_file(
     root_id: i64,
     report: &mut ScanReport,
     path: &Path,
-    metadata: &Metadata,
+    metadata: &source_stamp::SourceMetadata,
     trace: &mut catalog_trace::CatalogTrace,
 ) -> Result<()> {
     if videos::is_video(path) {
@@ -285,32 +308,44 @@ fn record_file(
         );
         return Ok(());
     };
-    let modified = match modified_key(metadata) {
-        Ok(modified) => modified,
-        Err(error) => {
-            report.issue(path, error);
-            return Ok(());
-        }
-    };
-    let size = i64::try_from(metadata.len())?;
+    let modified = metadata.modified_key();
+    let size = i64::try_from(metadata.size)?;
     let read = trace.now();
-    let existing: Option<(i64, i64, String)> = connection
-        .prepare_cached("SELECT id, size_bytes, modified_ns FROM photos WHERE path = ?1")?
+    let existing = connection
+        .prepare_cached("SELECT id, size_bytes, modified_ns, source_stamp FROM photos WHERE path = ?1")?
         .query_row([path_text], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, String>(2)?,
+                row.get::<_, Option<source_stamp::SourceStamp>>(3)?))
         })
         .optional()?;
     trace.record("read-photo", read);
     let write = trace.now();
     let photo_id = match existing {
-        Some((id, old_size, old_modified)) => {
-            if size == old_size && modified == old_modified {
+        Some((id, old_size, old_modified, old_stamp)) => {
+            let mut changed = size != old_size || modified != old_modified
+                || source_stamp::stamp_changed(old_stamp, metadata.stamp);
+            if !changed && old_stamp.is_none() {
+                if let Some(stamp) = metadata.stamp {
+                    // Legacy rows lack the old stamp, but a change after the start
+                    // of their last observation can invalidate the old revision.
+                    let observed: Option<i64> = connection.prepare_cached(
+                        "SELECT MAX(s.started_ms) FROM root_files r JOIN scans s ON s.id=r.seen_scan_id
+                         WHERE r.photo_id=?1",
+                    )?.query_row([id], |row| row.get(0))?;
+                    changed = observed.is_some_and(|started| source_stamp::changed_after_scan(stamp, started));
+                }
+            }
+            if !changed {
+                if old_stamp.is_none() && metadata.stamp.is_some() {
+                    connection.prepare_cached("UPDATE photos SET source_stamp = ?1 WHERE id = ?2")?
+                        .execute(params![metadata.stamp, id])?;
+                }
                 report.unchanged += 1;
             } else {
                 connection.prepare_cached(
-                    "UPDATE photos SET size_bytes = ?1, modified_ns = ?2,
-                     content_revision = content_revision + 1, metadata_state = 'pending' WHERE id = ?3",
-                )?.execute(params![size, modified, id])?;
+                    "UPDATE photos SET size_bytes = ?1, modified_ns = ?2, source_stamp = ?3,
+                     content_revision = content_revision + 1, metadata_state = 'pending' WHERE id = ?4",
+                )?.execute(params![size, modified, metadata.stamp, id])?;
                 report.changed += 1;
             }
             id
@@ -318,9 +353,9 @@ fn record_file(
         None => {
             connection
                 .prepare_cached(
-                    "INSERT INTO photos(path, size_bytes, modified_ns) VALUES (?1, ?2, ?3)",
+                    "INSERT INTO photos(path, size_bytes, modified_ns, source_stamp) VALUES (?1, ?2, ?3, ?4)",
                 )?
-                .execute(params![path_text, size, modified])?;
+                .execute(params![path_text, size, modified, metadata.stamp])?;
             report.added += 1;
             connection.last_insert_rowid()
         }
@@ -330,13 +365,13 @@ fn record_file(
          ON CONFLICT(root_id, photo_id) DO UPDATE SET seen_scan_id = excluded.seen_scan_id, available = 1",
     )?.execute(params![root_id, photo_id, report.scan_id])?;
     trace.record("write-photo", write);
-    report.candidate_bytes += metadata.len();
+    report.candidate_bytes += metadata.size;
     Ok(())
 }
 
-/// Scan one explicitly selected directory. Source files are not opened.
+/// Scan one explicitly selected directory without reading source contents.
 /// Database, lock and WAL files must be outside that directory.
-/// Changes are detected by (size, modification time), not by content verification.
+/// Changes are detected from size, modification time and available filesystem stamps.
 pub fn scan_folder(
     root: &Path,
     database: &Path,
@@ -489,7 +524,7 @@ fn walk(
             cancelled = true;
             break;
         }
-        let entries = match fs::read_dir(&directory) {
+        let entries = match trace.time("open-directory", || scan_entries::read(&directory)) {
             Ok(entries) => entries,
             Err(error) => {
                 report.issue(&directory, error);
@@ -497,7 +532,8 @@ fn walk(
             }
         };
         report.directories += 1;
-        for entry in entries {
+        let mut entries = entries;
+        loop {
             if !checkpoint(connection, &mut in_transaction, &mut since_commit, trace)? {
                 cancelled = true;
                 break 'directories;
@@ -507,48 +543,26 @@ fn walk(
                 on_progress(report);
                 last_progress = Instant::now();
             }
+            let Some(entry) = trace.time("read-directory-entry", || entries.next()) else {
+                break;
+            };
             report.entries += 1;
-            let entry = match entry {
-                Ok(entry) => entry,
+            let (path, metadata) = match entry {
+                Ok((path, scan_entries::EntryKind::Media(metadata))) => (path, metadata),
+                Ok((path, scan_entries::EntryKind::Directory)) => {
+                    pending.push(path);
+                    continue;
+                }
+                Ok((_, scan_entries::EntryKind::Link)) => {
+                    report.skipped_links += 1;
+                    continue;
+                }
+                Ok((_, scan_entries::EntryKind::Other)) => continue,
                 Err(error) => {
                     report.issue(&directory, error);
                     continue;
                 }
             };
-            let path = entry.path();
-            let file_type = match entry.file_type() {
-                Ok(file_type) => file_type,
-                Err(error) => {
-                    report.issue(&path, error);
-                    continue;
-                }
-            };
-            if file_type.is_symlink() {
-                report.skipped_links += 1;
-                continue;
-            }
-            if file_type.is_dir() {
-                match entry.metadata() {
-                    Ok(metadata) if is_reparse_point(&metadata) => report.skipped_links += 1,
-                    Ok(_) => pending.push(path),
-                    Err(error) => report.issue(&path, error),
-                }
-                continue;
-            }
-            if !file_type.is_file() || (!is_candidate(&path) && !videos::is_video(&path)) {
-                continue;
-            }
-            let metadata = match entry.metadata() {
-                Ok(metadata) => metadata,
-                Err(error) => {
-                    report.issue(&path, error);
-                    continue;
-                }
-            };
-            if is_reparse_point(&metadata) {
-                report.skipped_links += 1;
-                continue;
-            }
             report.candidates += 1;
             if !in_transaction {
                 // Reserve the writer before record_file reads the current
@@ -599,4 +613,46 @@ fn walk(
     trace.record("write-finalize", write);
     trace.time("commit-finalize", || connection.execute_batch("COMMIT"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod scan_stamp_tests {
+    use super::*;
+    use source_stamp::SourceMetadata;
+
+    #[test]
+    fn missing_extended_metadata_keeps_the_last_comparable_stamp() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE photos(id INTEGER PRIMARY KEY, path TEXT UNIQUE, size_bytes INTEGER,
+             modified_ns TEXT, source_stamp BLOB, content_revision INTEGER DEFAULT 1,
+             metadata_state TEXT);
+             CREATE TABLE root_files(root_id INTEGER, photo_id INTEGER, seen_scan_id INTEGER,
+             available INTEGER, PRIMARY KEY(root_id,photo_id));",
+        ).unwrap();
+        let mut report = ScanReport {
+            schema_version: 1, root: PathBuf::new(), database: PathBuf::new(), scan_id: 1,
+            status: String::new(), directories: 0, entries: 0, candidates: 0, added: 0,
+            changed: 0, unchanged: 0, missing_memberships: 0, skipped_links: 0,
+            candidate_bytes: 0, errors: 0, elapsed_ms: 0, issues: Vec::new(),
+        };
+        let path = Path::new("source.jpg");
+        let mut trace = catalog_trace::CatalogTrace::new("test");
+        let stamp = [1; 32];
+        let mut source = SourceMetadata { size: 12, modified: UNIX_EPOCH, stamp: Some(stamp) };
+        let saved = || db.query_row("SELECT content_revision,source_stamp FROM photos", [], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Option<source_stamp::SourceStamp>>(1)?))
+        }).unwrap();
+        record_file(&db, 1, &mut report, path, &source, &mut trace).unwrap();
+        source.stamp = None;
+        record_file(&db, 1, &mut report, path, &source, &mut trace).unwrap();
+        assert_eq!(saved(), (1, Some(stamp)));
+        source.stamp = Some([2; 32]);
+        record_file(&db, 1, &mut report, path, &source, &mut trace).unwrap();
+        assert_eq!(saved(), (2, Some([2; 32])));
+        source.stamp = None;
+        source.size += 1;
+        record_file(&db, 1, &mut report, path, &source, &mut trace).unwrap();
+        assert_eq!(saved(), (3, None));
+    }
 }

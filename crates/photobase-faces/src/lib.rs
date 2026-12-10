@@ -13,6 +13,30 @@ pub mod queue;
 pub mod store;
 
 pub const PIPELINE_KEY: &str = "yunet-2023mar-sface-2021dec-rgb-v1-640-085-nms03-min20";
+
+/// Share the local ONNX Runtime between CPU jobs. Sessions own their weights.
+pub fn runtime_environment(runtime: &Path) -> Result<ort::environment::Environment> {
+    // ort permits only one Environment construction per process, even after drop.
+    static ENVIRONMENT: std::sync::Mutex<
+        Option<(std::path::PathBuf, ort::environment::Environment)>,
+    > = std::sync::Mutex::new(None);
+    let runtime = runtime.canonicalize()?;
+    let mut shared = ENVIRONMENT
+        .lock()
+        .map_err(|_| "Runtime initialization lock poisoned")?;
+    if let Some((loaded, environment)) = shared.as_ref() {
+        if loaded != &runtime {
+            return Err("Runtime path changed; restart the application".into());
+        }
+        return Ok(environment.clone());
+    }
+    let environment = ort::init_from(&runtime)?
+        .with_name("photobase")
+        .with_telemetry(false)
+        .build()?;
+    *shared = Some((runtime, environment.clone()));
+    Ok(environment)
+}
 pub const MODEL_HASHES: [(&str, &str); 2] = [
     (
         "face_detection_yunet_2023mar.onnx",
@@ -244,30 +268,7 @@ impl Engine {
                 return Err(format!("Model checksum mismatch: {name}").into());
             }
         }
-        // ort permits only one Environment construction per process, even after drop.
-        // Keep the small environment alive; heavyweight sessions still drop after each job.
-        static ENVIRONMENT: std::sync::Mutex<
-            Option<(std::path::PathBuf, ort::environment::Environment)>,
-        > = std::sync::Mutex::new(None);
-        let runtime = runtime.canonicalize()?;
-        let environment = {
-            let mut shared = ENVIRONMENT
-                .lock()
-                .map_err(|_| "Runtime initialization lock poisoned")?;
-            if let Some((loaded, environment)) = shared.as_ref() {
-                if loaded != &runtime {
-                    return Err("Runtime path changed; restart the application".into());
-                }
-                environment.clone()
-            } else {
-                let environment = ort::init_from(&runtime)?
-                    .with_name("photobase-faces")
-                    .with_telemetry(false)
-                    .build()?;
-                *shared = Some((runtime, environment.clone()));
-                environment
-            }
-        };
+        let environment = runtime_environment(runtime)?;
         let session = |path: &Path| -> Result<Session> {
             Ok(Session::builder(&environment)?
                 .with_intra_threads(threads)
@@ -289,11 +290,21 @@ impl Engine {
     }
 
     pub fn detect(&mut self, prepared: &RgbImage) -> Result<Vec<Face>> {
+        self.detect_timed(prepared, &mut photobase_media::profile::Timer::silent())
+    }
+
+    fn detect_timed(
+        &mut self,
+        prepared: &RgbImage,
+        timing: &mut photobase_media::profile::Timer,
+    ) -> Result<Vec<Face>> {
         if prepared.dimensions() != (640, 640) {
             return Err("Detector requires a 640x640 prepared image".into());
         }
         let input = Tensor::from_array(([1usize, 3, 640, 640], channels(prepared, true)))?;
+        timing.begin("inference");
         let output = self.detector.run(ort::inputs![input])?;
+        timing.begin("postprocess");
         let mut faces = Vec::new();
         for stride in [8usize, 16, 32] {
             let cells = 640 / stride;
@@ -359,11 +370,21 @@ impl Engine {
     }
 
     pub fn embed(&mut self, crop: &RgbImage) -> Result<Vec<f32>> {
+        self.embed_timed(crop, &mut photobase_media::profile::Timer::silent())
+    }
+
+    fn embed_timed(
+        &mut self,
+        crop: &RgbImage,
+        timing: &mut photobase_media::profile::Timer,
+    ) -> Result<Vec<f32>> {
         if crop.dimensions() != (112, 112) {
             return Err("SFace requires an aligned 112x112 crop".into());
         }
         let input = Tensor::from_array(([1usize, 3, 112, 112], channels(crop, false)))?;
+        timing.begin("inference");
         let output = self.recognizer.run(ort::inputs![input])?;
+        timing.begin("postprocess");
         let (_, values) = output[0].try_extract_tensor::<f32>()?;
         if values.len() != 128 {
             return Err("Unexpected SFace output shape".into());
@@ -372,13 +393,23 @@ impl Engine {
     }
 
     pub fn analyze(&mut self, image: &RgbImage) -> Result<Analysis> {
+        self.analyze_timed(image, &mut photobase_media::profile::Timer::silent())
+    }
+
+    fn analyze_timed(
+        &mut self,
+        image: &RgbImage,
+        timing: &mut photobase_media::profile::Timer,
+    ) -> Result<Analysis> {
         let started = Instant::now();
+        timing.begin("prepare");
         let (prepared, scale) = detector_image(image)?;
-        let detected = self.detect(&prepared)?;
+        let detected = self.detect_timed(&prepared, timing)?;
         let detection_ms = started.elapsed().as_secs_f64() * 1000.0;
         let started = Instant::now();
         let mut faces = Vec::new();
         for mut face in detected {
+            timing.begin("prepare");
             let small = face.bounds[2].min(face.bounds[3]) < 20.0;
             for (index, value) in face.bounds.iter_mut().enumerate() {
                 *value *= scale[index % 2];
@@ -390,7 +421,7 @@ impl Engine {
             let (embedding, review_reason) = if small {
                 (None, Some("too_small_for_recognition".to_owned()))
             } else if let Ok(crop) = align_crop(image, &face.landmarks) {
-                (Some(self.embed(&crop)?), None)
+                (Some(self.embed_timed(&crop, timing)?), None)
             } else {
                 (None, Some("invalid_landmarks".to_owned()))
             };

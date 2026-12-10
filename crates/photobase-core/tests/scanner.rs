@@ -76,6 +76,41 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn desktop_catalog_session_keeps_wal_between_scans_without_holding_a_transaction() {
+    let fixture = Fixture::new();
+    let session = photobase_core::catalog::open_catalog_session(&fixture.database).unwrap();
+    let wal = fixture.database.with_extension("sqlite-wal");
+    let shm = fixture.database.with_extension("sqlite-shm");
+    fixture.put("session.jpg", b"first revision");
+
+    assert_eq!(fixture.scan().added, 1);
+    assert!(session.is_autocommit());
+    assert!(fs::metadata(&wal).unwrap().len() > 0);
+    assert!(shm.is_file());
+
+    fixture.put("session.jpg", b"replacement of different size");
+    assert_eq!(fixture.scan().changed, 1);
+    assert_eq!(fixture.available(), 1);
+    let revision: i64 = session
+        .query_row("SELECT content_revision FROM photos", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(revision, 2);
+
+    let (busy, frames, checkpointed): (i64, i64, i64) = fixture.connection()
+        .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .unwrap();
+    assert_eq!(busy, 0);
+    assert!(frames > 0);
+    assert_eq!(checkpointed, frames);
+
+    drop(session);
+    assert!(!wal.exists());
+    assert!(!shm.exists());
+}
+
+#[test]
 fn discovery_is_recursive_unicode_case_insensitive_and_read_only() {
     let fixture = Fixture::new();
     fixture.put(

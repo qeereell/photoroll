@@ -4,7 +4,7 @@
 
 Личная фототека для Windows. Подключите папки с фотографиями и видео, найдите снимки по дате, человеку, месту или камере и соберите их в альбомы. Каталог и анализ работают на вашем компьютере.
 
-**[Скачать Photo Roll 0.2.1 для Windows x64](https://github.com/qeereell/photoroll/releases/download/v0.2.1/Photo-Roll-0.2.1-windows-x64.zip)** · [Что нового в 0.2.1](https://github.com/qeereell/photoroll/releases/tag/v0.2.1) · [Сообщить об ошибке](https://github.com/qeereell/photoroll/issues/new)
+**[Скачать Photo Roll 0.2.2 для Windows x64](https://github.com/qeereell/photoroll/releases/download/v0.2.2/Photo-Roll-0.2.2-windows-x64.zip)** · [Что нового в 0.2.2](https://github.com/qeereell/photoroll/releases/tag/v0.2.2) · [Сообщить об ошибке](https://github.com/qeereell/photoroll/issues/new)
 
 ## Что можно сделать
 

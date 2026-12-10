@@ -24,9 +24,14 @@ export default function StackPanel({info,query,revision,onOpen,onClose,onChanged
     const visible=all.items.some(photo=>photo.portrait_other_id)
       ?await api.photos({...base,collapse_portraits:true}):all;
     if(active){
+      const byId=new Map(matching.items.map(photo=>[photo.id,photo]));
+      // When only a linked variant matches, show those pixels in the expanded stack.
+      const frames=query.search_content&&query.search.trim()
+        ?visible.items.map(photo=>byId.has(photo.id)?photo:byId.get(photo.portrait_other_id??0)??photo)
+        :visible.items;
       setOriginals(all.items);
-      setPhotos(visible.items);
-      setMatches(new Set(matching.items.map(p=>p.id)));
+      setPhotos(frames);
+      setMatches(new Set(byId.keys()));
       setCover(info.cover_id);
     }
   }).catch(e=>{if(active)setFailure(readableError(e));});return()=>{active=false;};

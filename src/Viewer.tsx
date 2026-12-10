@@ -263,7 +263,7 @@ export default function Viewer({photo:initialPhoto,query,revision=0,singlePhoto=
     const id=photo.id;const request=++previewRequest.current;
     try{
       const path=await api.original(id);
-      if(mounted.current&&current.current.id===id&&request===previewRequest.current){setImage(assetUrl(path));setFailure('');setOriginal(true);setZoom(1);}
+      if(mounted.current&&current.current.id===id&&request===previewRequest.current){setImage(`${assetUrl(path)}?revision=${photo.content_revision}`);setFailure('');setOriginal(true);setZoom(1);}
     }catch(error){if(mounted.current&&current.current.id===id)setActionError(readableError(error));}
   }
 

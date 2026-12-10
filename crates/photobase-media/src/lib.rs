@@ -1,6 +1,7 @@
 use image::{DynamicImage, ImageBuffer, ImageReader};
 use photobase_core::{
-    catalog::{get_photo, save_details, PhotoDetails},
+    catalog::{get_photo, save_details, PhotoDetails, PhotoItem},
+    source_stamp::{stamp_changed, SourceMetadata},
     Result,
 };
 use serde::Serialize;
@@ -9,7 +10,7 @@ use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 pub mod bursts;
-mod profile;
+pub mod profile;
 pub mod raw;
 fn capture_date(value: &str) -> Option<String> {
     let bytes = value.as_bytes();
@@ -298,7 +299,7 @@ fn decode_photo_jpeg(
 ) -> Result<DynamicImage> {
     let mut file = profile::file_io(File::open(path)?, io);
     const MAX_BUFFERED_JPEG: u64 = 8 * 1024 * 1024;
-    if edge == 512 && bytes <= MAX_BUFFERED_JPEG {
+    if bytes <= MAX_BUFFERED_JPEG {
         // The entropy decoder reads many individual bytes. A slice removes the
         // BufReader fast-path overhead while using the same JPEG decoder.
         let mut encoded = Vec::with_capacity(bytes as usize);
@@ -366,26 +367,26 @@ pub fn preview(database: &Path, cache: &Path, id: i64, edge: u32) -> Result<Prev
     if !matches!(edge, 512 | 2048) {
         return Err("Invalid preview size".into());
     }
-    let mut result = render_preview(database, cache, id, edge)?;
-    // The catalog cannot assign a capture day without a capture timestamp.
-    // Avoid another catalog lookup for photos that cannot join a burst.
-    if edge == 512 && result.details.taken_at.is_some() {
-        result.stack_changed = bursts::analyze_one(database, cache, id)?;
-    }
-    Ok(result)
+    render_preview(database, cache, id, edge, true)
 }
 /// Decode an oriented image directly in memory up to `edge` bounding box.
 /// No disk caching is performed for the requested edge.
 pub fn decode_image(database: &Path, id: i64, edge: u32) -> Result<(DynamicImage, PhotoDetails)> {
     let photo = get_photo(database, id)?;
-    let metadata = fs::metadata(&photo.path)?;
-    let modified = match metadata.modified()?.duration_since(UNIX_EPOCH) {
-        Ok(duration) => duration.as_nanos().to_string(),
-        Err(error) => format!("-{}", error.duration().as_nanos()),
-    };
-    if metadata.len() != photo.size_bytes || modified != photo.modified_ns {
-        return Err("Файл изменился. Обновите папку, чтобы увидеть новую версию.".into());
-    }
+    decode_photo(database, &photo, edge)
+}
+
+/// Decode the queued revision and commit its metadata before returning the pixels.
+pub fn decode_photo(
+    database: &Path,
+    photo: &PhotoItem,
+    edge: u32,
+) -> Result<(DynamicImage, PhotoDetails)> {
+    let mut timing = profile::Timer::analysis(photo.id, "face_source");
+    timing.begin("source_stat");
+    let metadata = checked_source(photo, SourceMetadata::read(&photo.path)?)?;
+    timing.begin("exif");
+    let mut io = 0;
     let mut details = if raw::is_raw(&photo.path) || is_heic(&photo.path) {
         PhotoDetails {
             width: 0,
@@ -398,31 +399,43 @@ pub fn decode_image(database: &Path, id: i64, edge: u32) -> Result<(DynamicImage
             orientation: 1,
         }
     } else {
-        exif_details(&photo.path, &mut 0)
+        exif_details(&photo.path, &mut io)
     };
+    timing.io("exif_read", io);
+    timing.begin("decode");
     let decoded = decode(
         &photo.path,
-        metadata.len(),
+        metadata.size,
         edge,
         &mut details,
-        &mut profile::Timer::silent(),
+        &mut timing,
     )?;
-    let current = fs::metadata(&photo.path)?;
-    if current.len() != metadata.len() || current.modified()? != metadata.modified()? {
+    timing.begin("source_recheck");
+    if !metadata.same_version(&SourceMetadata::read(&photo.path)?) {
         return Err("Файл изменился во время чтения. Обновите папку.".into());
     }
-    save_details(database, &photo, &details)?;
+    timing.begin("save_details");
+    if !save_details(database, photo, &details)? {
+        return Err("Версия файла в каталоге изменилась. Повторите анализ.".into());
+    }
+    timing.success(false);
     Ok((decoded, details))
 }
-/// Atomically publish a 512 thumbnail from an in-memory image if it doesn't already exist.
+
+fn checked_source(photo: &PhotoItem, metadata: SourceMetadata) -> Result<SourceMetadata> {
+    if metadata.size != photo.size_bytes || metadata.modified_key() != photo.modified_ns
+        || stamp_changed(photo.source_stamp, metadata.stamp)
+    {
+        return Err("Файл изменился. Обновите папку, чтобы увидеть новую версию.".into());
+    }
+    Ok(metadata)
+}
+/// Publish a 512 thumbnail for the revision already validated by `decode_photo`.
 pub fn ensure_512_thumbnail(
-    database: &Path,
     cache: &Path,
-    id: i64,
+    photo: &PhotoItem,
     image: &DynamicImage,
-    details: &PhotoDetails,
 ) -> Result<()> {
-    let photo = get_photo(database, id)?;
     let output = cache.join(format!(
         "v2-{}-{}-512.jpg",
         photo.id, photo.content_revision
@@ -431,10 +444,12 @@ pub fn ensure_512_thumbnail(
         return Ok(());
     }
     fs::create_dir_all(cache)?;
+    let resized;
     let thumb = if image.width() > 512 || image.height() > 512 {
-        image.thumbnail(512, 512)
+        resized = image.thumbnail(512, 512);
+        &resized
     } else {
-        image.clone()
+        image
     };
     static NEXT_WRITE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let (temporary, file) = loop {
@@ -454,18 +469,10 @@ pub fn ensure_512_thumbnail(
     }
     let cleanup = Temporary(temporary);
     let mut writer = BufWriter::new(file);
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, 85).encode_image(&thumb)?;
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, 85).encode_image(thumb)?;
     writer.flush()?;
     drop(writer);
-    let metadata = fs::metadata(&photo.path)?;
-    let modified = match metadata.modified()?.duration_since(UNIX_EPOCH) {
-        Ok(duration) => duration.as_nanos().to_string(),
-        Err(error) => format!("-{}", error.duration().as_nanos()),
-    };
-    if metadata.len() != photo.size_bytes || modified != photo.modified_ns {
-        return Ok(());
-    }
-    if !save_details(database, &photo, details)? {
+    if checked_source(photo, SourceMetadata::read(&photo.path)?).is_err() {
         return Ok(());
     }
     let _ = fs::rename(&cleanup.0, &output);
@@ -475,7 +482,7 @@ pub fn ensure_512_thumbnail(
 pub fn original(database: &Path, cache: &Path, id: i64) -> Result<PathBuf> {
     let photo = get_photo(database, id)?;
     if raw::is_raw(&photo.path) || is_heic(&photo.path) {
-        Ok(render_preview(database, cache, id, 32768)?.path)
+        Ok(render_preview_with_cache(database, cache, id, 32768, true)?.path)
     } else {
         Ok(photo.path)
     }
@@ -484,15 +491,30 @@ pub fn refresh_preview(database: &Path, cache: &Path, id: i64, edge: u32) -> Res
     if !matches!(edge, 512 | 2048) {
         return Err("Invalid preview size".into());
     }
-    let mut result = render_preview_with_cache(database, cache, id, edge, false)?;
-    if edge == 512 && result.details.taken_at.is_some() {
-        result.stack_changed = bursts::analyze_one(database, cache, id)?;
+    render_preview(database, cache, id, edge, false)
+}
+fn render_preview(
+    database: &Path,
+    cache: &Path,
+    id: i64,
+    edge: u32,
+    use_cache: bool,
+) -> Result<Preview> {
+    let result = render_preview_with_cache(database, cache, id, edge, use_cache)?;
+    if edge == 512 {
+        return analyze_burst(database, cache, id, result);
     }
     Ok(result)
 }
-fn render_preview(database: &Path, cache: &Path, id: i64, edge: u32) -> Result<Preview> {
-    render_preview_with_cache(database, cache, id, edge, true)
+
+fn analyze_burst(database: &Path, cache: &Path, id: i64, mut preview: Preview) -> Result<Preview> {
+    // Photos without a capture timestamp cannot join a burst.
+    if preview.details.taken_at.is_some() {
+        preview.stack_changed = bursts::analyze_one(database, cache, id)?;
+    }
+    Ok(preview)
 }
+
 fn render_preview_with_cache(
     database: &Path,
     cache: &Path,
@@ -500,17 +522,65 @@ fn render_preview_with_cache(
     edge: u32,
     use_cache: bool,
 ) -> Result<Preview> {
+    prepare_preview(database, cache, id, edge, use_cache)?.publish(database)
+}
+
+struct TemporaryPreview(PathBuf);
+
+impl Drop for TemporaryPreview {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+struct UnpublishedPreview {
+    temporary: TemporaryPreview,
+    output: PathBuf,
+    photo: PhotoItem,
+    metadata: SourceMetadata,
+    details: PhotoDetails,
+    timing: profile::Timer,
+}
+
+enum PreparedPreview {
+    Cached(Preview),
+    New(Box<UnpublishedPreview>),
+}
+
+/// A prepared 512px JPEG. Dropping it before publishing discards its temporary file.
+pub struct PreparedThumbnail {
+    id: i64,
+    prepared: PreparedPreview,
+}
+
+pub fn prepare_thumbnail(
+    database: &Path,
+    cache: &Path,
+    id: i64,
+    use_cache: bool,
+) -> Result<PreparedThumbnail> {
+    let prepared = prepare_preview(database, cache, id, 512, use_cache)?;
+    Ok(PreparedThumbnail { id, prepared })
+}
+
+impl PreparedThumbnail {
+    pub fn publish(self, database: &Path, cache: &Path) -> Result<bool> {
+        let preview = self.prepared.publish(database)?;
+        Ok(analyze_burst(database, cache, self.id, preview)?.cache_hit)
+    }
+}
+
+fn prepare_preview(
+    database: &Path,
+    cache: &Path,
+    id: i64,
+    edge: u32,
+    use_cache: bool,
+) -> Result<PreparedPreview> {
     let mut timing = profile::Timer::new(id);
     let photo = get_photo(database, id)?;
     timing.begin("source_cache_stat");
-    let metadata = fs::metadata(&photo.path)?;
-    let modified = match metadata.modified()?.duration_since(UNIX_EPOCH) {
-        Ok(duration) => duration.as_nanos().to_string(),
-        Err(error) => format!("-{}", error.duration().as_nanos()),
-    };
-    if metadata.len() != photo.size_bytes || modified != photo.modified_ns {
-        return Err("Файл изменился. Обновите папку, чтобы увидеть новую версию.".into());
-    }
+    checked_source(&photo, SourceMetadata::from_metadata(&fs::metadata(&photo.path)?)?)?;
     fs::create_dir_all(cache)?;
     let output = cache.join(format!(
         "v2-{}-{}-{edge}.jpg",
@@ -519,15 +589,17 @@ fn render_preview_with_cache(
     if use_cache && output.is_file() {
         if let Some(details) = photo.details {
             timing.success(true);
-            return Ok(Preview {
+            return Ok(PreparedPreview::Cached(Preview {
                 path: output,
                 details,
                 cache_hit: true,
                 stack_changed: false,
                 capture_date_changed: false,
-            });
+            }));
         }
     }
+    timing.begin("source_revision_stat");
+    let metadata = checked_source(&photo, SourceMetadata::read(&photo.path)?)?;
     // kamadak-exif's TIFF container path reads the entire source. RAW uses seek-based metadata.
     timing.begin("exif");
     let mut io = 0;
@@ -547,10 +619,9 @@ fn render_preview_with_cache(
     };
     timing.io("exif_read", io);
     timing.begin("decode");
-    let decoded = decode(&photo.path, metadata.len(), edge, &mut details, &mut timing)?;
+    let decoded = decode(&photo.path, metadata.size, edge, &mut details, &mut timing)?;
     timing.begin("source_recheck");
-    let current = fs::metadata(&photo.path)?;
-    if current.len() != metadata.len() || current.modified()? != metadata.modified()? {
+    if !metadata.same_version(&SourceMetadata::read(&photo.path)?) {
         return Err("Файл изменился во время чтения. Обновите папку.".into());
     }
     // Foreground and background may request the same uncached photo concurrently.
@@ -566,13 +637,7 @@ fn render_preview_with_cache(
             Err(err) => return Err(err.into()),
         }
     };
-    struct Temporary(PathBuf);
-    impl Drop for Temporary {
-        fn drop(&mut self) {
-            let _ = fs::remove_file(&self.0);
-        }
-    }
-    let cleanup = Temporary(temporary);
+    let temporary = TemporaryPreview(temporary);
     let mut io = 0;
     let mut writer = BufWriter::new(profile::file_io(file, &mut io));
     timing.begin("encode");
@@ -583,32 +648,56 @@ fn render_preview_with_cache(
     writer.flush()?;
     drop(writer);
     timing.io("flush_write", io - encode_io);
-    timing.begin("source_recheck_after_write");
-    let current = fs::metadata(&photo.path)?;
-    if current.len() != metadata.len() || current.modified()? != metadata.modified()? {
-        return Err("Файл изменился во время подготовки превью. Обновите папку.".into());
-    }
-    timing.begin("details_sql");
-    if !save_details(database, &photo, &details)? {
-        return Err("Версия файла в каталоге изменилась. Повторите просмотр.".into());
-    }
-    timing.begin("publish");
-    if let Err(err) = fs::rename(&cleanup.0, &output) {
-        // Windows refuses to replace an existing file. Another writer may have won.
-        if !output.is_file() {
-            return Err(err.into());
-        }
-    }
-    let previous_date = photo.details.as_ref().and_then(|d| d.taken_at.as_ref());
-    let capture_date_changed = previous_date != details.taken_at.as_ref();
-    timing.success(false);
-    Ok(Preview {
-        path: output,
+    Ok(PreparedPreview::New(Box::new(UnpublishedPreview {
+        temporary,
+        output,
+        photo,
+        metadata,
         details,
-        cache_hit: false,
-        stack_changed: false,
-        capture_date_changed,
-    })
+        timing,
+    })))
+}
+
+impl PreparedPreview {
+    fn publish(self, database: &Path) -> Result<Preview> {
+        let pending = match self {
+            Self::Cached(preview) => return Ok(preview),
+            Self::New(pending) => pending,
+        };
+        let UnpublishedPreview {
+            temporary,
+            output,
+            photo,
+            metadata,
+            details,
+            mut timing,
+        } = *pending;
+        timing.begin("source_recheck_after_write");
+        if !metadata.same_version(&SourceMetadata::read(&photo.path)?) {
+            return Err("Файл изменился во время подготовки превью. Обновите папку.".into());
+        }
+        timing.begin("details_sql");
+        if !save_details(database, &photo, &details)? {
+            return Err("Версия файла в каталоге изменилась. Повторите просмотр.".into());
+        }
+        timing.begin("publish");
+        if let Err(err) = fs::rename(&temporary.0, &output) {
+            // Windows refuses to replace an existing file. Another writer may have won.
+            if !output.is_file() {
+                return Err(err.into());
+            }
+        }
+        let previous_date = photo.details.as_ref().and_then(|d| d.taken_at.as_ref());
+        let capture_date_changed = previous_date != details.taken_at.as_ref();
+        timing.success(false);
+        Ok(Preview {
+            path: output,
+            details,
+            cache_hit: false,
+            stack_changed: false,
+            capture_date_changed,
+        })
+    }
 }
 /// Bounded LRU cleanup for viewer previews (2048 and 32768) in the thumbnails directory.
 /// Keeps gallery 512 thumbnails and user portraits in faces/ intact.

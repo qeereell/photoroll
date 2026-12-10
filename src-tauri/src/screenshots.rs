@@ -1,11 +1,10 @@
-use crate::AppState;
+use crate::LibraryState;
 use photobase_core::screenshots::{self, ScreenshotPage};
 use serde::Serialize;
 use std::path::Path;
-use tauri::State;
 
 #[tauri::command]
-pub async fn screenshot_count(state: State<'_, AppState>) -> Result<u64, String> {
+pub async fn screenshot_count(state: LibraryState<'_>) -> Result<u64, String> {
     let database = state.database.clone();
     // Classification can wait for the scanner's SQLite writer. Keep that
     // wait off the window thread so the gallery can read committed revisions.
@@ -18,7 +17,7 @@ pub async fn screenshot_count(state: State<'_, AppState>) -> Result<u64, String>
 
 #[tauri::command]
 pub fn screenshot_list(
-    state: State<'_, AppState>,
+    state: LibraryState<'_>,
     category: Option<String>,
     offset: u64,
     limit: u32,
@@ -29,7 +28,7 @@ pub fn screenshot_list(
 
 #[tauri::command]
 pub fn screenshot_action(
-    state: State<'_, AppState>,
+    state: LibraryState<'_>,
     photo_id: i64,
     action: String,
 ) -> Result<(), String> {
@@ -82,7 +81,7 @@ fn move_to_trash(_path: &Path) -> Result<(), String> {
 
 #[tauri::command]
 pub fn screenshot_batch_trash(
-    state: State<'_, AppState>,
+    state: LibraryState<'_>,
     photo_ids: Vec<i64>,
 ) -> Result<TrashResult, String> {
     let connection = rusqlite::Connection::open(&state.database).map_err(|e| e.to_string())?;

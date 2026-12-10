@@ -6,8 +6,9 @@ use photobase_core::{
 use std::{
     fs,
     path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
+    sync::atomic::{AtomicU64, Ordering},
 };
+static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
 struct Fixture {
     base: PathBuf,
     root: PathBuf,
@@ -18,10 +19,7 @@ impl Fixture {
         let base = std::env::temp_dir().join(format!(
             "photo-roll-videos-{}-{}",
             std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed)
         ));
         let root = base.join("Кино");
         fs::create_dir_all(root.join("Внутри")).unwrap();

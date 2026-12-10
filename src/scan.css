@@ -1039,12 +1039,12 @@
 }
 
 
-/* Три кнопки выбора типа сканирования */
+/* Кнопки выбора типа сканирования */
 .scan-buttons-wrapper {
   margin-top: 16px;
   width: 100%;
 }
-.scan-types-trio {
+.scan-types {
   display: flex;
   gap: 10px;
   flex-wrap: wrap;

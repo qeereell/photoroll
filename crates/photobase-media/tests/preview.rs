@@ -3,7 +3,7 @@ use photobase_core::{
     catalog::{self, GalleryQuery},
     scan_folder, ScanControl,
 };
-use photobase_media::preview;
+use photobase_media::{decode_photo, ensure_512_thumbnail, preview};
 use std::{
     fs,
     path::PathBuf,
@@ -63,6 +63,41 @@ impl Drop for Fixture {
             let _ = fs::remove_dir_all(target);
         }
     }
+}
+
+#[test]
+fn face_thumbnail_reuse_keeps_pixels_with_its_source_revision() {
+    let f = Fixture::new();
+    let source = f.root.join("queued.jpg");
+    ImageBuffer::from_pixel(800, 600, Rgb([120u8, 40, 90]))
+        .save(&source)
+        .unwrap();
+    let id = f.scan();
+    let queued = catalog::get_photo(&f.database, id).unwrap();
+    let (decoded, _) = decode_photo(&f.database, &queued, 2048).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (800, 600));
+
+    ensure_512_thumbnail(&f.cache, &queued, &decoded).unwrap();
+    let first = preview(&f.database, &f.cache, id, 512).unwrap();
+    assert!(first.cache_hit);
+    assert_eq!(image::image_dimensions(&first.path).unwrap(), (512, 384));
+    let mut expected = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut expected, 85)
+        .encode_image(&decoded.thumbnail(512, 512))
+        .unwrap();
+    assert_eq!(fs::read(&first.path).unwrap(), expected);
+
+    fs::remove_file(&first.path).unwrap();
+    ImageBuffer::from_pixel(640, 480, Rgb([12u8, 18, 30]))
+        .save(&source)
+        .unwrap();
+    assert_eq!(f.scan(), id);
+    let updated = catalog::get_photo(&f.database, id).unwrap();
+    assert_ne!(queued.content_revision, updated.content_revision);
+    assert!(decode_photo(&f.database, &queued, 2048).is_err());
+    ensure_512_thumbnail(&f.cache, &queued, &decoded).unwrap();
+    assert!(!first.path.exists());
+    assert!(!preview(&f.database, &f.cache, id, 512).unwrap().cache_hit);
 }
 
 #[test]

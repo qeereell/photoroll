@@ -464,6 +464,7 @@ fn build_photo_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<PhotoItem> {
         orientation: row.get(13).unwrap_or(1),
     });
     Ok(PhotoItem {
+        source_stamp: None,
         stack: None,
         portrait_other_id: None,
         id: row.get(0)?,

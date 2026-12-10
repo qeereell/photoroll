@@ -1,5 +1,5 @@
 import {useEffect,useRef,useState} from 'react';
-import {Check,Clock,Folder,FolderPlus,Info,Pause,Play,Scan,Shield,Square,Users,X} from 'lucide-react';
+import {Check,Clock,Folder,FolderPlus,Image as ImageIcon,Info,Pause,Play,Scan,Shield,Square,Users,X} from 'lucide-react';
 import {api,fileName,readableError} from './api';
 import type {FaceState,Progress,Root,ScanJob} from './api';
 
@@ -21,7 +21,7 @@ function formatEta(remaining:number,processed:number,elapsedMs:number):string|nu
   return `~ ${hours} ч ${minutes?`${minutes} мин. `:''}осталось`;
 }
 
-export type ScanType='thumbs'|'faces'|'full';
+export type ScanType='thumbs'|'faces'|'full'|'objects';
 
 export interface ScanQueueProps {
   facesModel:{
@@ -70,7 +70,9 @@ export default function ScanQueue({
   const isOverallActive=launching||scanning||(!job?.id&&isFacesActive);
   const isOverallPaused=paused;
   const completedMode=job?.status==='completed'?job.mode:null;
-  const labels:Record<string,string>={starting:'Готовим очередь…',running:job?.stage==='discover'?'Проверяем файлы…':job?.stage==='videos'?'Шаг: метаданные и постеры видео…':job?.stage==='faces'?'Шаг: анализ лиц…':'Шаг: миниатюры и EXIF…',paused:'Сканирование на паузе',cancelling:'Останавливаем сканирование…',cancelled:'Сканирование остановлено',partial:'Обработано с ошибками — проверьте замечания',failed:'Не удалось завершить сканирование',completed:job?.mode==='thumbs'?'Миниатюры и EXIF обновлены':'Сканирование завершено'};
+  const objectsJob=job?.mode==='objects';
+  const runningLabels:Record<string,string>={discover:'Проверяем файлы…',videos:'Метаданные и постеры видео…',faces:'Анализ лиц…',objects:'Распознаём объекты и сцены…',media:'Миниатюры и EXIF…'};
+  const labels:Record<string,string>={starting:'Готовим очередь…',running:runningLabels[job?.stage||''],paused:'Сканирование на паузе',cancelling:'Останавливаем сканирование…',cancelled:'Сканирование остановлено',partial:'Обработано с ошибками — проверьте замечания',failed:'Не удалось завершить сканирование',completed:objectsJob?'Анализ объектов и сцен завершён':job?.mode==='thumbs'?'Миниатюры и EXIF обновлены':'Сканирование завершено'};
   const statusText=launching?'Запускаем…':labels[job?.status||'']||'Готово к запуску';
   const selectedRoots=roots.filter(r=>selectedIds.has(r.id));
   const isFacesCurrentMode=job?.stage==='faces';
@@ -174,10 +176,9 @@ export default function ScanQueue({
               <span className="queue-progress-fill" style={{width:`${percent}%`}}/>
             </div>
 
-            {/* Три кнопки выбора типа сканирования / управление активным процессом */}
             <div className="actions scan-buttons-wrapper">
               {!isOverallActive?(
-                <div className="scan-types-trio">
+                <div className="scan-types">
                   <button
                     type="button"
                     className="scan-type-btn"
@@ -202,6 +203,17 @@ export default function ScanQueue({
 
                   <button
                     type="button"
+                    className="scan-type-btn"
+                    disabled={pending||!selectedRoots.length}
+                    onClick={()=>void startScanMode('objects')}
+                    title="Подготовить поиск по содержимому снимков"
+                  >
+                    <ImageIcon size={16}/>
+                    <span>Объекты и сцены</span>
+                  </button>
+
+                  <button
+                    type="button"
                     className="primary scan-type-btn"
                     disabled={pending||!selectedRoots.length||!state?.assets.available}
                     onClick={()=>void startScanMode('full')}
@@ -215,7 +227,7 @@ export default function ScanQueue({
                 <div className="scan-active-controls">
                   <button
                     type="button"
-                    disabled={pending||['pausing','cancelling'].includes(p?.status||'')}
+                    disabled={pending||job?.status==='cancelling'||['pausing','cancelling'].includes(p?.status||'')}
                     onClick={()=>void handlePauseResume()}
                   >
                     {isOverallPaused?<Play size={16}/>:<Pause size={16}/>} {isOverallPaused?'Продолжить':'Пауза'}
@@ -223,7 +235,7 @@ export default function ScanQueue({
                   <button
                     type="button"
                     className="danger-outline"
-                    disabled={pending||p?.status==='cancelling'}
+                    disabled={pending||job?.status==='cancelling'||p?.status==='cancelling'}
                     onClick={()=>void handleStop()}
                   >
                     <Square size={16}/> Остановить
@@ -295,9 +307,11 @@ export default function ScanQueue({
             <span>
               {isOverallActive
                 ?'Пауза и остановка применяются после завершения текущего шага. Все готовые результаты сохраняются.'
+                :objectsJob&&job?.processed
+                ?`Снимков проанализировано: ${nf.format(job.analyzed)}. Использовано готовых результатов: ${nf.format(job.cached)}.`
                 :completedMode
                 ?'Сканирование завершено. При отмене или окончании вы можете свободно запустить любой другой тип сканирования.'
-                :'Выберите папки и нажмите одну из трёх кнопок сканирования выше.'}
+                :'Выберите папки и режим сканирования.'}
             </span>
           </p>
 
@@ -369,6 +383,10 @@ export default function ScanQueue({
                 <div className="mode-ref-item">
                   <strong><Users size={14}/> Сканирование лиц</strong>
                   <p>Локальный нейросетевой поиск и распознавание лиц для раздела «Люди».</p>
+                </div>
+                <div className="mode-ref-item">
+                  <strong><ImageIcon size={14}/> Объекты и сцены</strong>
+                  <p>После анализа ищите в фотоленте по словам «собака», «кошка», «дерево», «небо».</p>
                 </div>
                 <div className="mode-ref-item">
                   <strong><Play size={14}/> Полное сканирование</strong>

@@ -1,4 +1,4 @@
-use crate::{error, offline_archive as archive, AppState};
+use crate::{error, offline_archive as archive, LibraryState};
 use photobase_core::catalog::{
     places::{self, Bounds},
     GalleryQuery,
@@ -242,7 +242,7 @@ pub async fn offline_regions(state: State<'_, OfflineMaps>) -> Result<Library, S
 
 #[tauri::command]
 pub async fn offline_suggestions(
-    state: State<'_, AppState>,
+    state: LibraryState<'_>,
     query: GalleryQuery,
     automatic: Option<bool>,
 ) -> Result<Vec<places::OfflineSuggestion>, String> {

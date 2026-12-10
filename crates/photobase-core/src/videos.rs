@@ -31,11 +31,11 @@ pub(crate) fn record(
     root: i64,
     report: &mut ScanReport,
     path: &Path,
-    metadata: &std::fs::Metadata,
+    metadata: &crate::source_stamp::SourceMetadata,
 ) -> Result<()> {
     let path = path.to_str().ok_or("Video path is not Unicode")?;
-    let modified = modified_key(metadata)?;
-    let size = i64::try_from(metadata.len())?;
+    let modified = metadata.modified_key();
+    let size = i64::try_from(metadata.size)?;
     let old: Option<(i64, i64, String)> = db
         .query_row(
             "SELECT id,size_bytes,modified_ns FROM videos WHERE path=?1",
@@ -60,7 +60,7 @@ pub(crate) fn record(
         db.last_insert_rowid()
     };
     db.execute("INSERT INTO video_roots VALUES(?1,?2,?3,1) ON CONFLICT(root_id,video_id) DO UPDATE SET seen_scan_id=excluded.seen_scan_id,available=1",params![root,id,report.scan_id])?;
-    report.candidate_bytes += metadata.len();
+    report.candidate_bytes += metadata.size;
     Ok(())
 }
 

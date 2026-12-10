@@ -284,17 +284,15 @@ impl Queue {
         }
         Ok(status.clone())
     }
-    pub fn reset(&self) -> Result<Status> {
-        let _ = self.control("cancel");
-        let mut worker = self.worker.lock().unwrap();
-        if let Some(worker) = worker.take() {
-            let _ = worker.join();
+    pub fn join_finished(&self) -> Result<()> {
+        if let Some(worker) = self.worker.lock().unwrap().take() {
+            worker.join().map_err(|_| "Face worker panicked")?;
         }
+        Ok(())
+    }
+    pub fn reset(&self) {
         *self.shared.flags.lock().unwrap() = Flags::default();
-        let mut status = self.shared.status.lock().unwrap();
-        *status = Status::default();
-        self.closing.store(false, Ordering::Release);
-        Ok(status.clone())
+        *self.shared.status.lock().unwrap() = Status::default();
     }
     pub fn shutdown(&self) {
         self.closing.store(true, Ordering::Release);
@@ -334,7 +332,7 @@ fn issue(status: &mut Status, error: String) {
     }
     status.issues.push(error);
 }
-fn current(database: &Path, photo: &PhotoItem) -> Result<()> {
+fn current(database: &Path, photo: &PhotoItem) -> Result<PhotoItem> {
     let metadata = fs::metadata(&photo.path)?;
     let modified = match metadata.modified()?.duration_since(UNIX_EPOCH) {
         Ok(value) => value.as_nanos().to_string(),
@@ -350,7 +348,7 @@ fn current(database: &Path, photo: &PhotoItem) -> Result<()> {
     {
         return Err("Файл изменился. Обновите подключённую папку и повторите анализ".into());
     }
-    Ok(())
+    Ok(indexed)
 }
 fn run(
     database: &Path,
@@ -400,6 +398,11 @@ fn run(
     persist(&connection, &snapshot)?;
     let mut store = FaceStore::open(&data.join("faces.sqlite"))?;
     let mut engine = None;
+    let inference_threads = if thread::available_parallelism().is_ok_and(|cpus| cpus.get() >= 8) {
+        2
+    } else {
+        1
+    };
     let mut cursor = 0;
     let mut last_persist = Instant::now();
     let thumbnails_dir = data.join("thumbnails");
@@ -422,6 +425,7 @@ fn run(
                     path: PathBuf::from(r.get::<_, String>(1)?),
                     size_bytes: r.get::<_, i64>(2)? as u64,
                     modified_ns: r.get(3)?,
+                    source_stamp: None,
                     content_revision: r.get(4)?,
                     favorite: false,
                     details: None,
@@ -442,8 +446,8 @@ fn run(
                 }
             }
             let mut load_failed = false;
+            let mut timing = photobase_media::profile::Timer::analysis(photo.id, "faces");
             let result = (|| -> Result<Option<(bool, usize)>> {
-                current(database, &photo)?;
                 if let Some(face_count) = store
                     .count_faces(&photo, PIPELINE_KEY)?
                     .filter(|_| use_cache)
@@ -451,11 +455,13 @@ fn run(
                     current(database, &photo)?;
                     return Ok(Some((true, face_count)));
                 }
+                let photo = current(database, &photo)?;
                 if engine.is_none() {
+                    timing.begin("model_load");
                     match Engine::load(
                         &assets.directory.join("onnxruntime.dll"),
                         &assets.directory,
-                        1,
+                        inference_threads,
                     ) {
                         Ok(value) => engine = Some(value),
                         Err(err) => {
@@ -468,23 +474,29 @@ fn run(
                     return Ok(None);
                 }
                 // Decode in memory up to 2048 bounding box. No JPEG round-trip to disk.
-                let (decoded, details) = photobase_media::decode_image(database, photo.id, 2048)?;
+                timing.begin("source");
+                let (decoded, _) = photobase_media::decode_photo(database, &photo, 2048)?;
                 if !shared.checkpoint() {
                     return Ok(None);
                 }
                 // Opportunistically write the gallery 512 thumbnail if missing.
+                timing.begin("thumbnail");
                 let _ = photobase_media::ensure_512_thumbnail(
-                    database,
                     &thumbnails_dir,
-                    photo.id,
+                    &photo,
                     &decoded,
-                    &details,
                 );
-                let rgb = decoded.to_rgb8();
-                let analysis = engine.as_mut().unwrap().analyze(&rgb)?;
                 if !shared.checkpoint() {
                     return Ok(None);
                 }
+                timing.begin("prepare");
+                let rgb = decoded.into_rgb8();
+                let analysis = engine.as_mut().unwrap().analyze_timed(&rgb, &mut timing)?;
+                timing.begin("checkpoint");
+                if !shared.checkpoint() {
+                    return Ok(None);
+                }
+                timing.begin("write");
                 current(database, &photo)?;
                 store.save_current(database, &photo, PIPELINE_KEY, &analysis)?;
                 Ok(Some((false, analysis.faces.len())))
@@ -492,7 +504,10 @@ fn run(
             if load_failed {
                 return result.map(|_| ());
             }
-            let cached = matches!(&result, Ok(Some((true, _))));
+            if let Ok(Some((cached, _))) = &result {
+                timing.success(*cached);
+            }
+            timing.begin("progress");
             if matches!(&result, Ok(None)) {
                 return Ok(());
             }
@@ -539,12 +554,10 @@ fn run(
                 drop(status);
             }
             cursor = photo.id;
-            // Yield between images; ORT sessions also disable spinning and use one CPU thread.
-            if cached {
-                thread::yield_now();
-            } else {
-                thread::sleep(Duration::from_millis(15));
-            }
+            // Foreground work takes priority at each checkpoint. Yield between images
+            // without a fixed delay. ORT's idle threads also do not spin.
+            timing.begin("pacing");
+            thread::yield_now();
         }
     }
     // Final status persistence

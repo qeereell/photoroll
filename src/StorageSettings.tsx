@@ -123,7 +123,7 @@ export default function StorageSettings({ dataDirectory, scanning = false, onRes
         </div>
       )}
 
-      {error && (
+      {error && !showResetModal && (
         <div className="error-banner-inline" role="alert">
           <span>{error}</span>
           <button
@@ -173,14 +173,14 @@ export default function StorageSettings({ dataDirectory, scanning = false, onRes
           <div className="storage-action-desc">
             <h4>Полный сброс каталога и данных</h4>
             <p>
-              Безвозвратно удаляет базы данных каталога, лица и кэш. Возвращает приложение в состояние после чистой установки.
+              Удаляет подключённые папки из каталога, результаты сканирования, отметки людей и кэш миниатюр.
             </p>
           </div>
           <button
             type="button"
             id="btn-trigger-reset-data"
             className="danger-button"
-            onClick={() => setShowResetModal(true)}
+            onClick={() => { setError(null); setShowResetModal(true); }}
             disabled={busy || scanning || loading}
           >
             Полный сброс
@@ -242,11 +242,12 @@ export default function StorageSettings({ dataDirectory, scanning = false, onRes
               Будут безвозвратно удалены базы данных каталога, найденные лица, персоны, отметки избранного и весь кэш миниатюр.
             </p>
             <p style={{ marginTop: 8 }}>
-              Приложение вернётся к исходному состоянию после первой установки.
+              Папки можно будет подключить заново. Настройки приложения сохранятся.
             </p>
             <div className="storage-safe-notice" style={{ marginTop: 12, fontWeight: 600 }}>
               ✓ Ваши исходные файлы и папки фотографий на диске останутся полностью нетронутыми.
             </div>
+            {error && <div className="error-banner-inline" role="alert">{error}</div>}
           </div>
           <div className="dialog-actions">
             <button

@@ -1,12 +1,12 @@
-use photobase_core::{catalog, scan_folder, Result, ScanControl};
+use photobase_core::{catalog, objects, scan_folder, Result, ScanControl};
 use photobase_faces::queue::Queue;
 use rusqlite::Connection;
 use serde::Serialize;
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        mpsc, Arc, Mutex, MutexGuard,
     },
     time::{Duration, Instant},
 };
@@ -145,6 +145,7 @@ impl Job {
         mode: String,
         use_cache: bool,
         faces: Arc<Queue>,
+        foreground: Arc<AtomicUsize>,
         on_catalog_updated: impl Fn(u64) + Send + 'static,
     ) -> Result<Status> {
         let _gate = self.gate.try_lock()
@@ -152,16 +153,35 @@ impl Job {
         if self.status().active() || faces.status().active() {
             return Err("Сканирование уже выполняется".into());
         }
-        if paths.is_empty() || !matches!(mode.as_str(), "thumbs" | "full" | "faces" | "discover") {
+        if paths.is_empty() || !matches!(mode.as_str(), "thumbs" | "full" | "faces" | "discover" | "objects") {
             return Err("Выберите папки и режим сканирования".into());
         }
         if matches!(mode.as_str(), "full" | "faces") && !faces.assets().available {
             return Err("Компоненты анализа лиц отсутствуют".into());
         }
-        let paths = paths
+        let mut paths = paths
             .into_iter()
             .map(|p| std::fs::canonicalize(p).map(|p| p.to_string_lossy().into_owned()))
             .collect::<std::io::Result<Vec<_>>>()?;
+        let objects_runtime = if mode == "objects" {
+            paths.sort_unstable();
+            paths.dedup();
+            let catalog = Connection::open(&database)?;
+            catalog.busy_timeout(Duration::from_secs(3))?;
+            let mut connected = catalog.prepare("SELECT EXISTS(SELECT 1 FROM roots WHERE path=?1)")?;
+            for path in &paths {
+                if !connected.query_row([path], |row| row.get::<_, bool>(0))? {
+                    return Err("Для анализа объектов выберите подключённые папки".into());
+                }
+            }
+            let runtime = faces.assets().directory.join("onnxruntime.dll");
+            if !runtime.is_file() {
+                return Err("Для анализа объектов нужна библиотека ONNX Runtime из папки face-assets".into());
+            }
+            Some(runtime)
+        } else {
+            None
+        };
         if let Some(previous) = self.worker.lock().unwrap().take() {
             let _ = previous.join();
         }
@@ -233,7 +253,7 @@ impl Job {
                 for id in &ids {
                     connection.execute("INSERT INTO selected VALUES(?1)", [id])?;
                 }
-                if mode != "faces" {
+                if mode != "faces" && mode != "objects" {
                     let mut cursor = 0;
                     {
                         let mut s = status.lock().unwrap();
@@ -285,6 +305,8 @@ impl Job {
                         ..Default::default()})).collect::<Result<Vec<_>>>()?;
                     s.stage = if mode == "faces" {
                         "faces"
+                    } else if mode == "objects" {
+                        "objects"
                     } else if mode == "discover" {
                         "discover"
                     } else {
@@ -302,69 +324,127 @@ impl Job {
                     }
                 }
                 if mode != "faces" && mode != "discover" {
+                    let mut analyzer = None;
                     let mut cursor = 0i64;
+                    let item_query = if objects_runtime.is_some() {
+                        format!("SELECT i.id, p.content_revision,
+                           EXISTS(SELECT 1 FROM catalog.photo_objects o WHERE o.photo_id=i.id
+                             AND o.revision=p.content_revision AND o.pipeline={})
+                         FROM items i JOIN catalog.photos p ON p.id=i.id
+                         WHERE i.id>?1 ORDER BY i.id LIMIT 32", objects::PIPELINE)
+                    } else {
+                        "SELECT id, 0, 0 FROM items WHERE id>?1 ORDER BY id LIMIT 32".into()
+                    };
+                    let mut items = connection.prepare(&item_query)?;
+                    let mut mark_done =
+                        connection.prepare("UPDATE items SET done=1,error=?2 WHERE id=?1")?;
+                    let mut memberships = connection.prepare(
+                        "SELECT r.root_id FROM catalog.root_files r JOIN selected s ON s.id=r.root_id
+                         WHERE r.photo_id=?1 AND r.available=1"
+                    )?;
+                    let mut record = |id, result: Result<bool>| -> Result<()> {
+                        let failed = result.is_err();
+                        if objects_runtime.is_none() {
+                            mark_done.execute(rusqlite::params![id, failed])?;
+                        }
+                        let selected_memberships = memberships
+                            .query_map([id], |r| r.get::<_, i64>(0))?
+                            .collect::<rusqlite::Result<Vec<_>>>()?;
+                        let mut s = status.lock().unwrap();
+                        s.processed += 1;
+                        s.elapsed_ms = started.elapsed().as_millis() as u64;
+                        match result {
+                            Ok(true) => s.cached += 1,
+                            Ok(false) if mode == "objects" => s.analyzed += 1,
+                            Ok(false) => {}
+                            Err(e) => {
+                                s.errors += 1;
+                                if s.issues.len() == 5 {
+                                    s.issues.remove(0);
+                                }
+                                s.issues.push(format!("Фото {id}: {e}"));
+                            }
+                        }
+                        for root in &mut s.roots {
+                            if selected_memberships.contains(&root.id) {
+                                root.processed += 1;
+                                if failed {
+                                    root.errors += 1;
+                                }
+                            }
+                        }
+                        Ok(())
+                    };
+                    let thumbnails = ThumbnailBatch {
+                        database: &database,
+                        cache: &cache,
+                        control: &control,
+                        foreground: &foreground,
+                        use_cache,
+                        workers: std::thread::available_parallelism()
+                            .map_or(1, |cpus| (cpus.get() / 4).clamp(1, 3)),
+                    };
                     loop {
                         if !control.checkpoint() {
                             return Ok(());
                         }
-                        let mut stmt = connection
-                            .prepare("SELECT id FROM items WHERE id>?1 ORDER BY id LIMIT 32")?;
-                        let page = stmt
-                            .query_map([cursor], |r| r.get::<_, i64>(0))?
+                        let page = items
+                            .query_map([cursor], |r| {
+                                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, bool>(2)?))
+                            })?
                             .collect::<rusqlite::Result<Vec<_>>>()?;
                         if page.is_empty() {
                             break;
                         }
-                        for id in page {
+                        cursor = page.last().unwrap().0;
+                        let Some(runtime) = &objects_runtime else {
+                            let ids = page.iter().map(|&(id, _, _)| id).collect::<Vec<_>>();
+                            if !thumbnails.process(&ids, &mut record)? {
+                                return Ok(());
+                            }
+                            continue;
+                        };
+                        for (id, revision, indexed) in page {
                             if !control.checkpoint() {
                                 return Ok(());
                             }
-                            // Force regeneration uses a separate output directory then atomically publishes
-                            // through the same media writer. Existing foreground cache remains safe.
-                            let result = if use_cache {
-                                photobase_media::preview(&database, &cache, id, 512)
+                            let mut timing = photobase_media::profile::Timer::analysis(id, "objects");
+                            let result = if use_cache && indexed {
+                                Ok(true)
                             } else {
-                                photobase_media::refresh_preview(&database, &cache, id, 512)
+                                if analyzer.is_none() {
+                                    timing.begin("model_load");
+                                    analyzer = Some(crate::objects::Analyzer::load(runtime)
+                                        .map_err(|e| format!("Не удалось загрузить модель объектов: {e}"))?);
+                                }
+                                timing.begin("preview");
+                                let classified = photobase_media::preview(&database, &cache, id, 512)
+                                    .and_then(|preview| analyzer.as_mut().unwrap().classify(&preview.path, &mut timing));
+                                match classified {
+                                    Ok(labels) => {
+                                        timing.begin("write");
+                                        let saved = connection.execute(
+                                            "INSERT INTO catalog.photo_objects(photo_id,revision,pipeline,labels)
+                                             SELECT id,content_revision,?3,?4 FROM catalog.photos
+                                             WHERE id=?1 AND content_revision=?2
+                                             ON CONFLICT(photo_id) DO UPDATE SET revision=excluded.revision,
+                                                 pipeline=excluded.pipeline,labels=excluded.labels",
+                                            rusqlite::params![id, revision, objects::PIPELINE, labels]
+                                        )?;
+                                        if saved == 0 {
+                                            Err("Версия файла изменилась во время анализа".into())
+                                        } else {
+                                            Ok(false)
+                                        }
+                                    }
+                                    Err(error) => Err(error),
+                                }
                             };
-                            let failed = result.is_err();
-                            connection.execute(
-                                "UPDATE items SET done=1,error=?2 WHERE id=?1",
-                                rusqlite::params![id, failed],
-                            )?;
-                            let memberships = {
-                                let mut stmt=connection.prepare("SELECT root_id FROM catalog.root_files WHERE photo_id=?1 AND available=1")?;
-                                let rows = stmt
-                                    .query_map([id], |r| r.get::<_, i64>(0))?
-                                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                                rows
-                            };
-                            let mut s = status.lock().unwrap();
-                            s.processed += 1;
-                            s.elapsed_ms = started.elapsed().as_millis() as u64;
-                            match result {
-                                Ok(p) => {
-                                    if p.cache_hit {
-                                        s.cached += 1;
-                                    }
-                                }
-                                Err(e) => {
-                                    s.errors += 1;
-                                    if s.issues.len() == 5 {
-                                        s.issues.remove(0);
-                                    }
-                                    s.issues.push(format!("Фото {id}: {e}"));
-                                }
+                            if let Ok(cached) = result.as_ref() {
+                                timing.success(*cached);
                             }
-                            for root in &mut s.roots {
-                                if memberships.contains(&root.id) {
-                                    root.processed += 1;
-                                    if failed {
-                                        root.errors += 1;
-                                    }
-                                }
-                            }
-                            cursor = id;
-                            drop(s);
+                            timing.begin("progress");
+                            record(id, result)?;
                             std::thread::yield_now();
                         }
                     }
@@ -451,5 +531,78 @@ impl Job {
         });
         *self.worker.lock().unwrap() = Some(worker);
         Ok(initial)
+    }
+}
+
+struct ThumbnailBatch<'a> {
+    database: &'a Path,
+    cache: &'a Path,
+    control: &'a ScanControl,
+    foreground: &'a AtomicUsize,
+    use_cache: bool,
+    workers: usize,
+}
+
+impl ThumbnailBatch<'_> {
+    fn ready(&self) -> bool {
+        while self.control.checkpoint() {
+            if self.foreground.load(Ordering::Acquire) == 0 {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        false
+    }
+
+    fn process(
+        &self,
+        ids: &[i64],
+        record: &mut impl FnMut(i64, Result<bool>) -> Result<()>,
+    ) -> Result<bool> {
+        let workers = self.workers.min(ids.len());
+        std::thread::scope(|scope| {
+            // Each worker can hold only one JPEG pending publication. Round-robin
+            // receives preserve catalog order while workers decode the next images.
+            let receivers = (0..workers)
+                .map(|start| {
+                    let (send, receive) = mpsc::sync_channel(0);
+                    scope.spawn(move || {
+                        for &id in ids.iter().skip(start).step_by(workers) {
+                            if !self.ready() {
+                                break;
+                            }
+                            let prepared = photobase_media::prepare_thumbnail(
+                                self.database,
+                                self.cache,
+                                id,
+                                self.use_cache,
+                            );
+                            if send.send(prepared).is_err() {
+                                break;
+                            }
+                        }
+                    });
+                    receive
+                })
+                .collect::<Vec<_>>();
+            for (index, &id) in ids.iter().enumerate() {
+                if !self.control.checkpoint() {
+                    return Ok(false);
+                }
+                let Ok(prepared) = receivers[index % workers].recv() else {
+                    return Ok(false);
+                };
+                if !self.control.checkpoint() {
+                    return Ok(false);
+                }
+                let result = prepared
+                    .and_then(|thumbnail| thumbnail.publish(self.database, self.cache));
+                if let Err(error) = record(id, result) {
+                    self.control.cancel();
+                    return Err(error);
+                }
+            }
+            Ok(true)
+        })
     }
 }

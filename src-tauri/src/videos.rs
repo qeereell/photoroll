@@ -1,4 +1,4 @@
-use crate::{error, AppState};
+use crate::{error, LibraryState};
 use photobase_core::{videos as catalog, Result};
 use serde::Serialize;
 use std::{
@@ -6,7 +6,7 @@ use std::{
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
-use tauri::{Manager, State};
+use tauri::Manager;
 
 pub fn poster_path(cache: &Path, v: &catalog::Video) -> PathBuf {
     cache.join(format!("video-{}-{}.jpg", v.id, v.content_revision))
@@ -73,7 +73,7 @@ pub fn prepare(database: &Path, cache: &Path, v: &catalog::Video) -> Result<cata
 }
 #[tauri::command]
 pub async fn video_list(
-    state: State<'_, AppState>,
+    state: LibraryState<'_>,
     query: catalog::Query,
 ) -> std::result::Result<catalog::Page, String> {
     let db = state.database.clone();
@@ -82,7 +82,7 @@ pub async fn video_list(
         .map_err(error)?
 }
 #[tauri::command]
-pub async fn video_count(state: State<'_, AppState>) -> std::result::Result<u64, String> {
+pub async fn video_count(state: LibraryState<'_>) -> std::result::Result<u64, String> {
     let db = state.database.clone();
     tauri::async_runtime::spawn_blocking(move || catalog::count(&db).map_err(error))
         .await
@@ -96,7 +96,7 @@ pub struct Preview {
 #[tauri::command]
 pub async fn video_preview(
     app: tauri::AppHandle,
-    state: State<'_, AppState>,
+    state: LibraryState<'_>,
     id: i64,
 ) -> std::result::Result<Preview, String> {
     let db = state.database.clone();
@@ -131,7 +131,7 @@ pub async fn video_preview(
 #[tauri::command]
 pub async fn video_source(
     app: tauri::AppHandle,
-    state: State<'_, AppState>,
+    state: LibraryState<'_>,
     id: i64,
 ) -> std::result::Result<PathBuf, String> {
     let db = state.database.clone();
@@ -148,7 +148,7 @@ pub async fn video_source(
 }
 #[tauri::command]
 pub async fn video_action(
-    state: State<'_, AppState>,
+    state: LibraryState<'_>,
     id: i64,
     action: String,
     value: Option<bool>,

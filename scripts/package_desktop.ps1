@@ -65,7 +65,8 @@ Photo Roll — фотографии и видео
 Настройки → Оформление → Акцент: любой HEX/RGB, палитра, градиент и угол.
 «Применить акцент» сохраняет выбор. «Отменить правку» возвращает сохранённый вариант.
 Для сброса выберите «Стандартный синий», затем «Применить акцент». Закрытие отменяет несохранённое.
-Сканирование → выберите папки → Миниатюры и EXIF / Сканирование лиц / Полное сканирование.
+Сканирование → выберите папки → Миниатюры и EXIF / Сканирование лиц / Объекты и сцены / Полное сканирование.
+После анализа объектов и сцен в общей ленте можно искать по словам «собака», «кошка», «дерево», «небо».
 Пауза/продолжение/остановка доступны в очереди и внизу меню. Полный режим продолжает лица после ошибок отдельных файлов; итог с ошибками обозначен как частичный.
 После закрытия запустите анализ снова: готовые результаты используются автоматически.
 Модели загружаются только при необходимости нового анализа. Python и OpenCV не требуются.
@@ -121,6 +122,10 @@ VC runtime включён рядом с EXE. Лицензии моделей и 
 Get-Content -Raw -LiteralPath (Join-Path $projectDirectory 'src/assets/leaflet-LICENSE.txt') |
     Add-Content -LiteralPath (Join-Path $output 'README.txt') -Encoding utf8
 Get-Content -Raw -LiteralPath (Join-Path $projectDirectory 'src/assets/offline-map-LICENSES.txt') |
+    Add-Content -LiteralPath (Join-Path $output 'README.txt') -Encoding utf8
+'TinyCLIP (model in Photo Roll.exe), Microsoft Corporation. Vision-only INT8 ONNX export from onnx-community, revision 9463a9c508a344c837ffefe9d724f3827bf2dc79.' |
+    Add-Content -LiteralPath (Join-Path $output 'README.txt') -Encoding utf8
+Get-Content -Raw -LiteralPath (Join-Path $projectDirectory 'assets/object-model/LICENSE-TinyCLIP.txt') |
     Add-Content -LiteralPath (Join-Path $output 'README.txt') -Encoding utf8
 $rawFiles = @(Get-ChildItem -LiteralPath $output -Recurse -File | Where-Object Name -ne 'distribution-manifest.json')
 $files = @($rawFiles | ForEach-Object { [PSCustomObject]@{path=$_.FullName.Substring($output.Length).TrimStart([char]92);bytes=$_.Length;sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()} })

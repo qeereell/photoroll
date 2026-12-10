@@ -15,7 +15,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tauri::State;
 
-use super::AppState;
+use super::LibraryState;
 
 const CHUNK: usize = 256 * 1024;
 const PAGE: usize = 20;
@@ -88,10 +88,18 @@ struct Job {
     groups: Vec<Group>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Duplicates(Arc<Mutex<Job>>, Arc<tokio::sync::Mutex<()>>);
 
 impl Duplicates {
+    pub fn ensure_idle(&self) -> Result<(), String> {
+        let job = self.0.lock().unwrap();
+        if matches!(job.progress.status, Status::Running | Status::Cancelling) {
+            return Err("Дождитесь окончания поиска дубликатов и повторите сброс.".into());
+        }
+        Ok(())
+    }
+
     pub fn lock_catalog_edit(&self) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
         self.1
             .clone()
@@ -116,7 +124,7 @@ pub fn duplicate_status(state: State<'_, Duplicates>) -> Progress {
 #[tauri::command]
 pub fn duplicate_start(
     duplicates: State<'_, Duplicates>,
-    state: State<'_, AppState>,
+    state: LibraryState<'_>,
 ) -> Result<Progress, String> {
     let _edit = duplicates.lock_catalog_edit()?;
     let mut job = duplicates.0.lock().unwrap();
@@ -233,7 +241,7 @@ pub fn duplicate_members(
 }
 
 #[tauri::command]
-pub async fn duplicate_reveal(state: State<'_, AppState>, id: i64) -> Result<(), String> {
+pub async fn duplicate_reveal(state: LibraryState<'_>, id: i64) -> Result<(), String> {
     let database = state.database.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let photo = photobase_core::catalog::get_photo(&database, id).map_err(super::error)?;
@@ -249,7 +257,7 @@ pub async fn duplicate_reveal(state: State<'_, AppState>, id: i64) -> Result<(),
 #[tauri::command]
 pub async fn duplicate_recycle(
     duplicates: State<'_, Duplicates>,
-    state: State<'_, AppState>,
+    state: LibraryState<'_>,
     id: u64,
     index: usize,
     keep_id: i64,

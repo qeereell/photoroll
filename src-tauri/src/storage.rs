@@ -1,7 +1,7 @@
 //! Storage disk usage calculation and data cleanup routines for Photo Roll.
 
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::{fs, io, path::Path};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct StorageUsage {
@@ -88,77 +88,135 @@ pub fn clear_thumbnails(cache: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Performs a full catalog and data reset.
-/// Safely deletes all thumbnail cache files and directories, recreates empty `cache` and `cache/faces`.
-/// Deletes all SQLite database files in `data` (including `-wal`, `-shm`, queues, and migration backups).
-/// Re-initializes clean SQLite schema for catalog and faces.
-/// User original photo directories on disk remain untouched.
-pub fn reset_data(
-    data: &Path,
-    cache: &Path,
-    database: &Path,
-    identities: &Path,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    // 1. Purge thumbnail cache and recreate clean empty directory structure
-    if cache.exists() {
-        let mut removed = false;
-        for _ in 0..3 {
-            if std::fs::remove_dir_all(cache).is_ok() {
-                removed = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        if !removed {
-            if let Ok(entries) = std::fs::read_dir(cache) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    if p.is_dir() {
-                        let _ = std::fs::remove_dir_all(&p);
-                    } else {
-                        let _ = std::fs::remove_file(&p);
-                    }
+const PENDING_RESET: &str = "catalog-reset-pending";
+const COMPLETED_RESET: &str = "catalog-reset-completed";
+const INSTALLING: &str = "installing";
+const CATALOG: &str = "catalog.sqlite";
+const FACES: &str = "faces.sqlite";
+const THUMBNAILS: &str = "thumbnails";
+const SQLITE_SUFFIXES: &[&str] = &["", "-wal", "-shm", "-journal"];
+const RESET_DATABASES: &[&str] = &[
+    "media-queue.sqlite",
+    "face-queue.sqlite",
+    CATALOG,
+    FACES,
+    "catalog.sqlite.before-gallery-v2.sqlite",
+    "catalog.sqlite.before-stacks-v3.sqlite",
+    "faces.sqlite.before-refinement-v2.sqlite",
+];
+
+type ResetResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+fn absent_ok(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+pub fn reset_pending(data: &Path) -> io::Result<bool> {
+    data.join(PENDING_RESET).try_exists()
+}
+
+/// Recover under the profile lock, before any SQLite connection can create or modify files.
+pub fn recover_reset(data: &Path) -> io::Result<()> {
+    let pending = data.join(PENDING_RESET);
+    if pending.try_exists()? {
+        let installing = pending.join(INSTALLING);
+        if installing.try_exists()? {
+            // All originals were moved before this marker. Only fresh data can be here.
+            for database in [CATALOG, FACES] {
+                for suffix in SQLITE_SUFFIXES {
+                    absent_ok(fs::remove_file(data.join(format!("{database}{suffix}"))))?;
                 }
             }
+            absent_ok(fs::remove_dir_all(data.join(THUMBNAILS)))?;
+            fs::remove_dir(installing)?;
         }
-    }
-    std::fs::create_dir_all(cache)?;
-    std::fs::create_dir_all(cache.join("faces"))?;
-
-    // 2. Delete all SQLite database and journal files in data directory
-    if data.exists() {
-        if let Ok(entries) = std::fs::read_dir(data) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_file() {
-                    let name = entry.file_name();
-                    let name_str = name.to_string_lossy();
-                    if name_str.contains(".sqlite") {
-                        let mut deleted = false;
-                        for _ in 0..3 {
-                            if std::fs::remove_file(&path).is_ok() {
-                                deleted = true;
-                                break;
-                            }
-                            std::thread::sleep(std::time::Duration::from_millis(50));
-                        }
-                        if !deleted {
-                            let _ = std::fs::remove_file(&path);
-                        }
-                    }
-                }
+        for entry in fs::read_dir(&pending)? {
+            let entry = entry?;
+            let destination = data.join(entry.file_name());
+            if destination.try_exists()? {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    destination.display().to_string(),
+                ));
             }
+            fs::rename(entry.path(), destination)?;
         }
+        fs::remove_dir(&pending)?;
     }
-    std::fs::create_dir_all(data)?;
-
-    // 3. Reinitialize fresh schema
-    photobase_core::catalog::ensure_catalog(database)?;
-    drop(photobase_faces::people::PeopleStore::open(
-        identities, database,
-    )?);
-
+    // At this point committed data can only be in the cleanup directory.
+    let _ = fs::remove_dir_all(data.join(COMPLETED_RESET));
     Ok(())
+}
+
+fn stage_original(data: &Path, pending: &Path, name: &str) -> io::Result<()> {
+    let from = data.join(name);
+    if from.try_exists()? {
+        fs::rename(from, pending.join(name)).map_err(|error| {
+            let message = if cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)) {
+                format!("Файл {name} занят. Закройте программу, которая использует этот файл, и повторите сброс.")
+            } else {
+                format!("Не удалось переместить {name}: {error}")
+            };
+            io::Error::new(error.kind(), message)
+        })?;
+    }
+    Ok(())
+}
+
+/// Move the old library together, then open a fresh session before committing.
+/// A stopped process leaves a pending directory which is rolled back on startup.
+pub fn reset_data(data: &Path, settings: &[(String, String)]) -> ResetResult<rusqlite::Connection> {
+    let pending = data.join(PENDING_RESET);
+    let completed = data.join(COMPLETED_RESET);
+    absent_ok(fs::remove_dir_all(&completed))
+        .and_then(|_| fs::create_dir(&pending))
+        .map_err(|error| format!("Сброс не начат. Не удалось подготовить папку сброса: {error}"))?;
+    let result: ResetResult<_> = (|| {
+        for database in RESET_DATABASES {
+            for suffix in SQLITE_SUFFIXES {
+                stage_original(data, &pending, &format!("{database}{suffix}"))?;
+            }
+        }
+        stage_original(data, &pending, THUMBNAILS)?;
+        fs::create_dir(pending.join(INSTALLING))?;
+
+        fs::create_dir_all(data.join(THUMBNAILS).join("faces"))?;
+        let database = data.join(CATALOG);
+        let mut session = photobase_core::catalog::open_catalog_session(&database)?;
+        let transaction = session.transaction()?;
+        for (key, value) in settings {
+            transaction.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+                (key, value),
+            )?;
+        }
+        transaction.commit()?;
+        drop(photobase_faces::people::PeopleStore::open(
+            &data.join(FACES),
+            &database,
+        )?);
+
+        // The atomic directory rename is the commit point. Recovery will only discard
+        // the old copy after this point, even if the process exits during cleanup.
+        fs::rename(&pending, &completed)?;
+        Ok(session)
+    })();
+
+    match result {
+        Ok(session) => {
+            let _ = fs::remove_dir_all(completed);
+            Ok(session)
+        }
+        Err(error) => {
+            recover_reset(data).map_err(|recovery| {
+                format!("Сбой сброса ({error}). Не удалось восстановить каталог ({recovery}). Закройте программы, использующие файлы каталога, и перезапустите Photo Roll.")
+            })?;
+            Err(format!("Сброс не выполнен. Каталог и отметки людей сохранены. {error}").into())
+        }
+    }
 }
 
 #[cfg(test)]
@@ -282,7 +340,7 @@ mod tests {
         std::fs::write(data.join("catalog.sqlite-wal"), b"old-wal").unwrap();
         std::fs::write(data.join("media-queue.sqlite"), b"old-queue").unwrap();
 
-        reset_data(&data, &cache, &database, &identities).expect("reset_data failed");
+        drop(reset_data(&data, &[("theme".into(), "dark".into())]).expect("reset_data failed"));
 
         // 1. User original photo remains untouched
         assert!(original_photo.exists());
@@ -316,6 +374,13 @@ mod tests {
             )
             .unwrap();
         assert_eq!(photos_table, 1);
+        assert_eq!(
+            conn.query_row("SELECT value FROM settings WHERE key='theme'", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .unwrap(),
+            "dark"
+        );
 
         // 5. Fresh valid faces SQLite database initialized with people table
         assert!(identities.is_file());
@@ -334,5 +399,98 @@ mod tests {
         assert_eq!(usage.thumbnail_cache_bytes, 0);
         assert!(usage.database_bytes > 0);
         assert_eq!(usage.total_bytes, usage.database_bytes);
+    }
+
+    #[test]
+    fn interrupted_reset_restores_sqlite_sidecars_and_cache() {
+        let temp = TempTestDir::new("recover-reset");
+        let data = temp.path();
+        let pending = data.join(PENDING_RESET);
+        fs::create_dir_all(pending.join(INSTALLING)).unwrap();
+        fs::create_dir_all(pending.join(THUMBNAILS).join("faces")).unwrap();
+        let files = [
+            CATALOG,
+            "catalog.sqlite-wal",
+            "catalog.sqlite-shm",
+            FACES,
+            "faces.sqlite-journal",
+            "media-queue.sqlite",
+            "thumbnails/faces/portrait.jpg",
+        ];
+        for name in files {
+            fs::write(pending.join(name), name).unwrap();
+        }
+        fs::create_dir_all(data.join(THUMBNAILS).join("faces")).unwrap();
+        for name in [CATALOG, "faces.sqlite-wal", "thumbnails/faces/fresh.jpg"] {
+            fs::write(data.join(name), b"incomplete reset").unwrap();
+        }
+
+        recover_reset(data).unwrap();
+        recover_reset(data).unwrap();
+        for name in files {
+            assert_eq!(fs::read(data.join(name)).unwrap(), name.as_bytes());
+        }
+        assert!(!data.join("faces.sqlite-wal").exists());
+        assert!(!data.join("thumbnails/faces/fresh.jpg").exists());
+        assert!(!pending.exists());
+    }
+
+    #[test]
+    fn committed_reset_only_removes_the_retired_files() {
+        let temp = TempTestDir::new("clean-committed-reset");
+        let data = temp.path();
+        let completed = data.join(COMPLETED_RESET);
+        fs::create_dir_all(completed.join(INSTALLING)).unwrap();
+        fs::write(completed.join(CATALOG), b"previous catalog").unwrap();
+        fs::write(data.join(CATALOG), b"fresh catalog").unwrap();
+
+        recover_reset(data).unwrap();
+        assert_eq!(fs::read(data.join(CATALOG)).unwrap(), b"fresh catalog");
+        assert!(!completed.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_wal_rolls_back_without_losing_committed_rows() {
+        use rusqlite::config::DbConfig;
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+        let temp = TempTestDir::new("reset-locked-wal");
+        let data = temp.path();
+        let database = data.join(CATALOG);
+        let conn = photobase_core::catalog::open_catalog_session(&database).unwrap();
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+            .unwrap();
+        conn.execute_batch(
+            "PRAGMA wal_checkpoint(TRUNCATE);
+             INSERT INTO settings VALUES ('theme', 'dark');",
+        )
+        .unwrap();
+        drop(conn);
+
+        let queue = data.join("media-queue.sqlite");
+        fs::write(&queue, b"old queue").unwrap();
+        let wal = data.join("catalog.sqlite-wal");
+        let before = fs::read(&wal).unwrap();
+        assert!(!before.is_empty());
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE).0)
+            .open(&wal)
+            .unwrap();
+
+        let failure = reset_data(data, &[]).unwrap_err().to_string();
+        assert!(failure.contains("catalog.sqlite-wal"), "{failure}");
+        assert!(!reset_pending(data).unwrap());
+        assert_eq!(fs::read(&queue).unwrap(), b"old queue");
+        assert_eq!(fs::read(&wal).unwrap(), before);
+        drop(lock);
+
+        let restored = photobase_core::catalog::open_catalog_session(&database).unwrap();
+        let value: String = restored
+            .query_row("SELECT value FROM settings WHERE key='theme'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(value, "dark");
     }
 }

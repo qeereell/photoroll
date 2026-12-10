@@ -5,6 +5,7 @@
 
 mod appearance;
 mod scan_job;
+mod objects;
 mod screenshots;
 mod smart_folders;
 mod storage;
@@ -30,29 +31,62 @@ use serde::Serialize;
 use std::{
     path::PathBuf,
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex,
     },
 };
+use tauri::ipc::{CommandArg, CommandItem, InvokeError};
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 struct AppState {
     database: PathBuf,
     catalog_session: Arc<Mutex<Option<rusqlite::Connection>>>,
+    library_access: Arc<tokio::sync::RwLock<()>>,
+    library_needs_recovery: Arc<AtomicBool>,
     default_data_directory: PathBuf,
     cache: PathBuf,
     identities: PathBuf,
     scan: Arc<scan_job::Job>,
     thumbnail_permits: u32,
     viewer_permits: u32,
-    faces_permits: u32,
     thumbnails_media: Arc<tokio::sync::Semaphore>,
     viewer_media: Arc<tokio::sync::Semaphore>,
     faces_media: Arc<tokio::sync::Semaphore>,
     faces: Arc<photobase_faces::queue::Queue>,
     foreground: Arc<AtomicUsize>,
     video_media: Arc<tokio::sync::Semaphore>,
+}
+
+// Keep catalog commands (including in-flight writes and asset generation) outside
+// the interval in which the reset swaps database files.
+struct LibraryState<'a> {
+    state: State<'a, AppState>,
+    _access: tokio::sync::OwnedRwLockReadGuard<()>,
+}
+
+impl std::ops::Deref for LibraryState<'_> {
+    type Target = AppState;
+
+    fn deref(&self) -> &AppState {
+        &self.state
+    }
+}
+
+impl<'a, R: tauri::Runtime> CommandArg<'a, R> for LibraryState<'a> {
+    fn from_command(command: CommandItem<'a, R>) -> Result<Self, InvokeError> {
+        let state = State::<AppState>::from_command(command)?;
+        let access = state.library_access.clone().try_read_owned().map_err(|_| {
+            InvokeError::from("Выполняется сброс каталога. Повторите действие чуть позже.")
+        })?;
+        if state.library_needs_recovery.load(Ordering::Acquire) {
+            return Err(InvokeError::from("Перезапустите Photo Roll, чтобы восстановить каталог."));
+        }
+        Ok(Self {
+            state,
+            _access: access,
+        })
+    }
 }
 
 struct Foreground(Arc<AtomicUsize>);
@@ -81,12 +115,12 @@ fn face_status(state: State<'_, AppState>) -> FaceState {
     }
 }
 #[tauri::command]
-fn start_faces(state: State<'_, AppState>) -> Result<photobase_faces::queue::Status, String> {
+fn start_faces(state: LibraryState<'_>) -> Result<photobase_faces::queue::Status, String> {
     state.scan.start_legacy_faces(&state.faces).map_err(error)
 }
 #[tauri::command]
 fn control_faces(
-    state: State<'_, AppState>,
+    state: LibraryState<'_>,
     action: String,
 ) -> Result<photobase_faces::queue::Status, String> {
     state.faces.control(&action).map_err(error)
@@ -138,7 +172,7 @@ impl Default for PeopleQuery {
 }
 #[tauri::command]
 async fn people_query(
-    state: State<'_, AppState>,
+    state: LibraryState<'_>,
     query: PeopleQuery,
 ) -> Result<serde_json::Value, String> {
     let identities = state.identities.clone();
@@ -191,7 +225,7 @@ async fn people_query(
 }
 #[tauri::command]
 async fn people_change(
-    state: State<'_, AppState>,
+    state: LibraryState<'_>,
     change: photobase_faces::people::Change,
 ) -> Result<Option<i64>, String> {
     let identities = state.identities.clone();
@@ -207,7 +241,7 @@ async fn people_change(
 #[tauri::command]
 async fn face_image(
     app: tauri::AppHandle,
-    state: State<'_, AppState>,
+    state: LibraryState<'_>,
     face_id: i64,
     crop: Option<[f32; 4]>,
     person_id: Option<i64>,
@@ -248,7 +282,7 @@ async fn face_image(
 }
 
 #[tauri::command]
-async fn startup(state: State<'_, AppState>) -> Result<Startup, String> {
+async fn startup(state: LibraryState<'_>) -> Result<Startup, String> {
     let database = state.database.clone();
     let default_data_directory = state.default_data_directory.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -278,7 +312,7 @@ async fn startup(state: State<'_, AppState>) -> Result<Startup, String> {
 }
 
 #[tauri::command]
-async fn photos(state: State<'_, AppState>, query: GalleryQuery) -> Result<PhotoPage, String> {
+async fn photos(state: LibraryState<'_>, query: GalleryQuery) -> Result<PhotoPage, String> {
     let database = state.database.clone();
     tauri::async_runtime::spawn_blocking(move || {
         catalog::list_photos(&database, &query).map_err(error)
@@ -288,7 +322,7 @@ async fn photos(state: State<'_, AppState>, query: GalleryQuery) -> Result<Photo
 }
 
 #[tauri::command]
-async fn memory_days(state: State<'_, AppState>, today: String) -> Result<Vec<catalog::MemoryDay>, String> {
+async fn memory_days(state: LibraryState<'_>, today: String) -> Result<Vec<catalog::MemoryDay>, String> {
     let database = state.database.clone();
     tauri::async_runtime::spawn_blocking(move || catalog::memory_days(&database, &today).map_err(error))
         .await.map_err(error)?
@@ -296,7 +330,7 @@ async fn memory_days(state: State<'_, AppState>, today: String) -> Result<Vec<ca
 
 #[tauri::command]
 async fn gallery_groups(
-    state: State<'_, AppState>,
+    state: LibraryState<'_>,
     query: GalleryQuery,
 ) -> Result<Vec<catalog::DayGroup>, String> {
     let database = state.database.clone();
@@ -308,7 +342,7 @@ async fn gallery_groups(
 }
 #[tauri::command]
 async fn stack_batch(
-    state: State<'_, AppState>,
+    state: LibraryState<'_>,
     after: i64,
 ) -> Result<photobase_media::bursts::Batch, String> {
     let permit = state
@@ -328,7 +362,7 @@ async fn stack_batch(
 }
 #[tauri::command]
 async fn stack_change(
-    state: State<'_, AppState>,
+    state: LibraryState<'_>,
     change: photobase_core::stacks::Change,
 ) -> Result<(), String> {
     let database = state.database.clone();
@@ -341,7 +375,7 @@ async fn stack_change(
 
 #[tauri::command]
 async fn portrait_for_photo(
-    state: State<'_, AppState>,
+    state: LibraryState<'_>,
     id: i64,
 ) -> Result<Option<photobase_core::portraits::Portrait>, String> {
     let database = state.database.clone();
@@ -354,7 +388,7 @@ async fn portrait_for_photo(
 
 #[tauri::command]
 async fn portrait_change(
-    state: State<'_, AppState>,
+    state: LibraryState<'_>,
     change: photobase_core::portraits::Change,
 ) -> Result<(), String> {
     let database = state.database.clone();
@@ -367,7 +401,7 @@ async fn portrait_change(
 
 #[tauri::command]
 async fn gallery_options(
-    state: State<'_, AppState>,
+    state: LibraryState<'_>,
     query: catalog::OptionsQuery,
 ) -> Result<Vec<catalog::FilterOption>, String> {
     let database = state.database.clone();
@@ -378,7 +412,7 @@ async fn gallery_options(
     .map_err(error)?
 }
 #[tauri::command]
-async fn photo(state: State<'_, AppState>, id: i64) -> Result<PhotoItem, String> {
+async fn photo(state: LibraryState<'_>, id: i64) -> Result<PhotoItem, String> {
     let database = state.database.clone();
     tauri::async_runtime::spawn_blocking(move || catalog::get_photo(&database, id).map_err(error))
         .await
@@ -386,7 +420,7 @@ async fn photo(state: State<'_, AppState>, id: i64) -> Result<PhotoItem, String>
 }
 
 #[tauri::command]
-async fn existing_photo_ids(state: State<'_, AppState>, ids: Vec<i64>) -> Result<Vec<i64>, String> {
+async fn existing_photo_ids(state: LibraryState<'_>, ids: Vec<i64>) -> Result<Vec<i64>, String> {
     let database = state.database.clone();
     tauri::async_runtime::spawn_blocking(move || {
         catalog::existing_photo_ids(&database, &ids).map_err(error)
@@ -397,7 +431,7 @@ async fn existing_photo_ids(state: State<'_, AppState>, ids: Vec<i64>) -> Result
 
 #[tauri::command]
 async fn photo_neighbors(
-    state: State<'_, AppState>,
+    state: LibraryState<'_>,
     id: i64,
     query: GalleryQuery,
 ) -> Result<catalog::PhotoNeighbors, String> {
@@ -410,7 +444,7 @@ async fn photo_neighbors(
 }
 
 #[tauri::command]
-async fn roots(state: State<'_, AppState>) -> Result<Vec<PhotoRoot>, String> {
+async fn roots(state: LibraryState<'_>) -> Result<Vec<PhotoRoot>, String> {
     let database = state.database.clone();
     tauri::async_runtime::spawn_blocking(move || catalog::list_roots(&database).map_err(error))
         .await
@@ -442,7 +476,7 @@ fn scan_status(state: State<'_, AppState>) -> scan_job::Status {
 #[tauri::command]
 fn start_scan_job(
     app: tauri::AppHandle,
-    state: State<'_, AppState>,
+    state: LibraryState<'_>,
     paths: Vec<String>,
     mode: String,
     use_cache: bool,
@@ -456,6 +490,7 @@ fn start_scan_job(
             mode,
             use_cache,
             state.faces.clone(),
+            state.foreground.clone(),
             move |job_id| {
                 let _ = app.emit("scan-catalog-updated", job_id);
             },
@@ -463,12 +498,12 @@ fn start_scan_job(
         .map_err(error)
 }
 #[tauri::command]
-fn start_scan(app: tauri::AppHandle, state: State<'_, AppState>, root: String) -> Result<scan_job::Status, String> {
+fn start_scan(app: tauri::AppHandle, state: LibraryState<'_>, root: String) -> Result<scan_job::Status, String> {
     start_scan_job(app, state, vec![root], "discover".into(), true)
 }
 #[tauri::command]
 fn control_scan(
-    state: State<'_, AppState>,
+    state: LibraryState<'_>,
     action: String,
     job_id: Option<u64>,
 ) -> Result<scan_job::Status, String> {
@@ -481,7 +516,7 @@ fn control_scan(
 #[tauri::command]
 async fn preview(
     app: tauri::AppHandle,
-    state: State<'_, AppState>,
+    state: LibraryState<'_>,
     id: i64,
     edge: u32,
 ) -> Result<photobase_media::Preview, String> {
@@ -516,7 +551,7 @@ async fn preview(
 #[tauri::command]
 async fn original(
     app: tauri::AppHandle,
-    state: State<'_, AppState>,
+    state: LibraryState<'_>,
     id: i64,
 ) -> Result<String, String> {
     let foreground = Foreground::new(&state.foreground);
@@ -540,7 +575,7 @@ async fn original(
 }
 
 #[tauri::command]
-async fn favorite(state: State<'_, AppState>, id: i64, value: bool) -> Result<PhotoItem, String> {
+async fn favorite(state: LibraryState<'_>, id: i64, value: bool) -> Result<PhotoItem, String> {
     let database = state.database.clone();
     tauri::async_runtime::spawn_blocking(move || {
         catalog::set_favorite(&database, id, value).map_err(error)?;
@@ -551,7 +586,7 @@ async fn favorite(state: State<'_, AppState>, id: i64, value: bool) -> Result<Ph
 }
 
 #[tauri::command]
-async fn setting(state: State<'_, AppState>, key: String, value: String) -> Result<(), String> {
+async fn setting(state: LibraryState<'_>, key: String, value: String) -> Result<(), String> {
     if !matches!(key.as_str(), "theme" | "guide" | "accent" | "group_similar" | "hide_screenshots") {
         return Err("РќРµРёР·РІРµСЃС‚РЅР°СЏ РЅР°СЃС‚СЂРѕР№РєР°".into());
     }
@@ -573,7 +608,7 @@ async fn setting(state: State<'_, AppState>, key: String, value: String) -> Resu
 }
 
 #[tauri::command]
-async fn storage_usage(state: State<'_, AppState>) -> Result<storage::StorageUsage, String> {
+async fn storage_usage(state: LibraryState<'_>) -> Result<storage::StorageUsage, String> {
     let data = state
         .database
         .parent()
@@ -589,7 +624,7 @@ async fn storage_usage(state: State<'_, AppState>) -> Result<storage::StorageUsa
 
 #[tauri::command]
 async fn clear_thumbnail_cache(
-    state: State<'_, AppState>,
+    state: LibraryState<'_>,
 ) -> Result<storage::StorageUsage, String> {
     if state.scan.status().active() {
         return Err("РќРµР»СЊР·СЏ РѕС‡РёСЃС‚РёС‚СЊ РєСЌС€ РІРѕ РІСЂРµРјСЏ Р°РєС‚РёРІРЅРѕРіРѕ СЃРєР°РЅРёСЂРѕРІР°РЅРёСЏ. РџСЂРёРѕСЃС‚Р°РЅРѕРІРёС‚Рµ РёР»Рё РѕСЃС‚Р°РЅРѕРІРёС‚Рµ СЃРєР°РЅРёСЂРѕРІР°РЅРёРµ.".into());
@@ -630,27 +665,14 @@ async fn reset_catalog_data(
     duplicates: State<'_, duplicates::Duplicates>,
 ) -> Result<storage::StorageUsage, String> {
     let duplicate_edit = duplicates.lock_catalog_edit()?;
-    duplicates.invalidate();
-    state.scan.reset(&state.faces);
-    state.faces.reset().map_err(error)?;
-
-    let thumb_permits = Arc::clone(&state.thumbnails_media)
-        .acquire_many_owned(state.thumbnail_permits)
-        .await
-        .map_err(error)?;
-    let viewer_permits = Arc::clone(&state.viewer_media)
-        .acquire_many_owned(state.viewer_permits)
-        .await
-        .map_err(error)?;
-    let faces_permits = Arc::clone(&state.faces_media)
-        .acquire_many_owned(state.faces_permits)
-        .await
-        .map_err(error)?;
-
-    let video_permits = Arc::clone(&state.video_media)
-        .acquire_many_owned(2)
-        .await
-        .map_err(error)?;
+    let access = state.library_access.clone().write_owned().await;
+    if state.library_needs_recovery.load(Ordering::Acquire) {
+        return Err("Перезапустите Photo Roll, чтобы восстановить каталог.".into());
+    }
+    if state.scan.status().active() || state.faces.status().active() {
+        return Err("Дождитесь окончания сканирования медиатеки и повторите сброс.".into());
+    }
+    duplicates.ensure_idle()?;
     let data = state
         .database
         .parent()
@@ -658,19 +680,46 @@ async fn reset_catalog_data(
         .to_path_buf();
     let cache = state.cache.clone();
     let database = state.database.clone();
-    let identities = state.identities.clone();
+    let scan = Arc::clone(&state.scan);
+    let faces = Arc::clone(&state.faces);
+    let duplicates = duplicates.inner().clone();
     let catalog_session = Arc::clone(&state.catalog_session);
+    let needs_recovery = Arc::clone(&state.library_needs_recovery);
 
     tauri::async_runtime::spawn_blocking(move || {
         let _duplicate_edit = duplicate_edit;
-        let _video_permits = video_permits;
-        let _thumb_permits = thumb_permits;
-        let _viewer_permits = viewer_permits;
-        let _faces_permits = faces_permits;
+        let _access = access;
+        // The face worker may still be saving its final status after leaving "running".
+        faces.join_finished().map_err(error)?;
         let mut session = catalog_session.lock().map_err(error)?;
+        let settings = {
+            let current = session.as_ref().ok_or("Не удалось открыть сессию каталога.")?;
+            let mut query = current
+                .prepare("SELECT key, value FROM settings")
+                .map_err(error)?;
+            let rows = query
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(error)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(error)?
+        };
+        needs_recovery.store(true, Ordering::Release);
         drop(session.take());
-        storage::reset_data(&data, &cache, &database, &identities).map_err(error)?;
-        *session = Some(catalog::open_catalog_session(&database).map_err(error)?);
+        match storage::reset_data(&data, &settings) {
+            Ok(fresh) => *session = Some(fresh),
+            Err(error) => {
+                if !storage::reset_pending(&data).unwrap_or(true) {
+                    *session = Some(catalog::open_catalog_session(&database).map_err(|reopen| {
+                        format!("{error} Не удалось открыть каталог ({reopen}). Перезапустите Photo Roll.")
+                    })?);
+                    needs_recovery.store(false, Ordering::Release);
+                }
+                return Err(error.to_string());
+            }
+        }
+        needs_recovery.store(false, Ordering::Release);
+        scan.reset(&faces);
+        faces.reset();
+        duplicates.invalidate();
         storage::calculate_storage_usage(&data, &cache).map_err(error)
     })
     .await
@@ -739,6 +788,12 @@ fn main() {
                 Err(error) => return Err(error.into()),
             };
             app.manage(library_lock);
+            if let Err(error) = storage::recover_reset(&data) {
+                if !args.iter().any(|arg| arg == "--background-check") {
+                    update_install::notify(&format!("Не удалось восстановить каталог Photo Roll ({error}). Закройте программы, использующие файлы каталога, и запустите Photo Roll снова."));
+                }
+                return Err(error.into());
+            }
             app.manage(offline_maps::OfflineMaps::new(data.join("offline-maps")));
             let database = data.join("catalog.sqlite");
             let catalog_session = catalog::open_catalog_session(&database)
@@ -771,13 +826,14 @@ fn main() {
             app.manage(AppState {
                 database,
                 catalog_session: Arc::new(Mutex::new(Some(catalog_session))),
+                library_access: Arc::default(),
+                library_needs_recovery: Arc::default(),
                 default_data_directory: app.path().app_local_data_dir()?,
                 cache: data.join("thumbnails"),
                 identities,
                 scan: Arc::new(scan_job::Job::default()),
                 thumbnail_permits: thumb_permits,
                 viewer_permits,
-                faces_permits,
                 thumbnails_media: Arc::new(tokio::sync::Semaphore::new(thumb_permits as usize)),
                 viewer_media: Arc::new(tokio::sync::Semaphore::new(viewer_permits as usize)),
                 faces_media: Arc::new(tokio::sync::Semaphore::new(faces_permits as usize)),

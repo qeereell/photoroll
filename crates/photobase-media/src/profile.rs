@@ -6,6 +6,7 @@ pub struct Timer {
     start: std::time::Instant,
     spans: Vec<(&'static str, u128)>,
     outcome: &'static str,
+    scope: Option<&'static str>,
 }
 #[cfg(feature = "media-profile")]
 impl Timer {
@@ -16,7 +17,13 @@ impl Timer {
             start: std::time::Instant::now(),
             spans: Vec::with_capacity(6),
             outcome: "error",
+            scope: None,
         }
+    }
+    pub fn analysis(id: i64, scope: &'static str) -> Self {
+        let mut timer = Self::new(id);
+        timer.scope = Some(scope);
+        timer
     }
     pub fn silent() -> Self {
         Self::new(-1)
@@ -49,7 +56,12 @@ impl Drop for Timer {
         }
         self.spans
             .push((self.phase, self.start.elapsed().as_micros()));
-        if let Some(path) = std::env::var_os("PHOTO_ROLL_MEDIA_PROFILE") {
+        let variable = if self.scope.is_some() {
+            "PHOTO_ROLL_ANALYSIS_PROFILE"
+        } else {
+            "PHOTO_ROLL_MEDIA_PROFILE"
+        };
+        if let Some(path) = std::env::var_os(variable) {
             if let Ok(mut file) = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -61,7 +73,11 @@ impl Drop for Timer {
                     .map(|(p, us)| format!("{p}={us}"))
                     .collect::<Vec<_>>()
                     .join("\t");
-                let _ = writeln!(file, "{}\t{}\t{}", self.id, self.outcome, phases);
+                if let Some(scope) = self.scope {
+                    let _ = writeln!(file, "{}\t{}\t{}\t{}", self.id, self.outcome, scope, phases);
+                } else {
+                    let _ = writeln!(file, "{}\t{}\t{}", self.id, self.outcome, phases);
+                }
             }
         }
     }
@@ -71,6 +87,9 @@ pub struct Timer;
 #[cfg(not(feature = "media-profile"))]
 impl Timer {
     pub fn new(_: i64) -> Self {
+        Self
+    }
+    pub fn analysis(_: i64, _: &'static str) -> Self {
         Self
     }
     pub fn silent() -> Self {

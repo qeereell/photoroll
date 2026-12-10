@@ -1,9 +1,8 @@
-use super::AppState;
+use super::LibraryState;
 use photobase_core::pins::{self, Change, Kind, Pin};
-use tauri::State;
 
 #[tauri::command]
-pub async fn pin_list(state: State<'_, AppState>) -> Result<Vec<Pin>, String> {
+pub async fn pin_list(state: LibraryState<'_>) -> Result<Vec<Pin>, String> {
     let catalog = state.database.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let mut items = pins::list(&catalog, Kind::Person).map_err(super::error)?;
@@ -16,7 +15,7 @@ pub async fn pin_list(state: State<'_, AppState>) -> Result<Vec<Pin>, String> {
 
 #[tauri::command]
 pub async fn pin_change(
-    state: State<'_, AppState>,
+    state: LibraryState<'_>,
     kind: Kind,
     change: Change,
 ) -> Result<(), String> {
@@ -30,7 +29,7 @@ pub async fn pin_change(
 
 #[tauri::command]
 pub async fn pin_open(
-    state: State<'_, AppState>,
+    state: LibraryState<'_>,
     kind: Kind,
     token: String,
 ) -> Result<serde_json::Value, String> {

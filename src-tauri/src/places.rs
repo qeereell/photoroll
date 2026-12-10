@@ -1,4 +1,4 @@
-use crate::{error, AppState};
+use crate::{error, AppState, LibraryState};
 use photobase_core::{
     catalog::{places, GalleryQuery},
     geography,
@@ -10,7 +10,7 @@ use std::{
     sync::LazyLock,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tauri::{ipc::Response, State};
+use tauri::ipc::Response;
 
 const TILE_LIMIT: usize = 512 * 1024;
 const CACHE_LIMIT: i64 = 48 * 1024 * 1024;
@@ -32,7 +32,7 @@ pub async fn places_search(text: String) -> Result<Vec<geography::City>, String>
 
 #[tauri::command]
 pub async fn places_extent(
-    state: State<'_, AppState>,
+    state: LibraryState<'_>,
     query: GalleryQuery,
 ) -> Result<Option<places::Bounds>, String> {
     let database = state.database.clone();
@@ -41,7 +41,7 @@ pub async fn places_extent(
 
 #[tauri::command]
 pub async fn places_viewport(
-    state: State<'_, AppState>,
+    state: LibraryState<'_>,
     query: GalleryQuery,
     columns: u32,
     rows: u32,
@@ -188,7 +188,7 @@ fn write_tile(path: PathBuf, key: String, tile: Tile, time: i64) -> rusqlite::Re
 }
 
 #[tauri::command]
-pub async fn places_clear_tiles(state: State<'_, AppState>) -> Result<(), String> {
+pub async fn places_clear_tiles(state: LibraryState<'_>) -> Result<(), String> {
     let path = cache_path(&state);
     blocking(move || {
         if path.is_file() {
@@ -301,7 +301,7 @@ async fn fetch_tile(key: &str, old: Option<&Tile>) -> Result<Tile, String> {
 
 #[tauri::command]
 pub async fn places_tile(
-    state: State<'_, AppState>,
+    state: LibraryState<'_>,
     z: u32,
     x: u32,
     y: u32,

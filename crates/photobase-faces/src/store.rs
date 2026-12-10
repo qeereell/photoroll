@@ -222,6 +222,7 @@ mod tests {
 
     fn photo() -> PhotoItem {
         PhotoItem {
+            source_stamp: None,
             stack: None,
             portrait_other_id: None,
             capture_day: None,
