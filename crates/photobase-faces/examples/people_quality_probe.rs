@@ -3,13 +3,20 @@ use photobase_core::{
     catalog::{self, GalleryQuery},
     scan_folder, Result, ScanControl,
 };
-use photobase_faces::{people::PeopleStore, store::FaceStore, Engine, PIPELINE_KEY};
+use photobase_faces::{
+    people::{Change, PeopleStore},
+    store::FaceStore,
+    Engine, PIPELINE_KEY,
+};
 use rusqlite::{params, Connection};
 use serde_json::json;
 use std::{collections::BTreeMap, path::PathBuf, time::Instant};
 
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.len() == 2 && args[0] == "--ui-005" {
+        return review_quality(PathBuf::from(&args[1]));
+    }
     if args.len() != 4 {
         return Err("Usage: people_quality_probe <runtime> <models> <photos> <work>".into());
     }
@@ -86,6 +93,12 @@ fn run() -> Result<()> {
                     "UPDATE face_anchors SET person_id=?2 WHERE id=?1",
                     params![id, if *sample <= n { *person } else { 41 }],
                 )?;
+                if *sample <= n {
+                    db.execute(
+                        "INSERT INTO face_decisions VALUES(?1,?2,'confirmed')",
+                        params![id, person],
+                    )?;
+                }
             }
         }
         let mut tp = 0;
@@ -169,6 +182,129 @@ fn run() -> Result<()> {
     println!("{}", serde_json::to_string(&report)?);
     Ok(())
 }
+fn review_quality(work: PathBuf) -> Result<()> {
+    let catalog = work.join("catalog.sqlite");
+    let faces = work.join("faces.sqlite");
+    let db = Connection::open(&faces)?;
+    let mut query = db.prepare("SELECT n.id,n.path FROM face_anchors n JOIN face_bindings b ON b.anchor_id=n.id
+        JOIN face_vectors v ON v.path=b.path AND v.ordinal=b.ordinal WHERE n.current=1 AND v.embedding IS NOT NULL
+        AND (SELECT COUNT(*) FROM face_vectors x WHERE x.path=v.path)=1")?;
+    let mut labels = BTreeMap::new();
+    for row in query.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
+        let (id, path) = row?;
+        let path = PathBuf::from(path);
+        let subject: i64 = path
+            .parent()
+            .ok_or("Missing subject directory")?
+            .file_name()
+            .ok_or("Missing subject")?
+            .to_string_lossy()
+            .trim_start_matches('s')
+            .parse()?;
+        let sample: i64 = path
+            .file_stem()
+            .ok_or("Missing sample")?
+            .to_string_lossy()
+            .parse()?;
+        labels.insert(id, (subject, sample));
+    }
+    let photos: i64 =
+        Connection::open(&catalog)?.query_row("SELECT COUNT(*) FROM photos", [], |r| r.get(0))?;
+    if photos != 400
+        || labels.is_empty()
+        || labels
+            .values()
+            .any(|&(subject, sample)| !(1..=40).contains(&subject) || !(1..=10).contains(&sample))
+    {
+        return Err(
+            "Expected a disposable SQLite copy of the labeled 400-image AT&T control".into(),
+        );
+    }
+    drop(query);
+    db.execute_batch(
+        "BEGIN IMMEDIATE;
+      DELETE FROM face_decisions;
+      UPDATE face_anchors SET person_id=NULL,not_face=0;
+      DELETE FROM people;
+      DELETE FROM people_history;
+      COMMIT;",
+    )?;
+    let mut store = PeopleStore::open(&faces, &catalog)?;
+    let mut people = BTreeMap::new();
+    let mut enrolled = 0;
+    for (&id, &(subject, sample)) in &labels {
+        if subject > 30 || sample > 5 {
+            continue;
+        }
+        if let Some(person) = people.get(&subject) {
+            store.change(Change::Decide {
+                face_id: id,
+                person_id: *person,
+                decision: "confirmed".into(),
+            })?;
+        } else {
+            let person = store
+                .change(Change::Create {
+                    name: format!("Subject {subject}"),
+                    face_id: Some(id),
+                })?
+                .ok_or("Missing enrolled person")?;
+            people.insert(subject, person);
+        }
+        enrolled += 1;
+    }
+    let clusters = store.clusters(0.65)?;
+    let (mut correct, mut wrong, mut abstain, mut false_accept, mut correct_absent) =
+        (0, 0, 0, 0, 0);
+    let (mut group_correct, mut group_wrong, mut group_no_hint, mut group_absent_hint) =
+        (0, 0, 0, 0);
+    for cluster in &clusters {
+        for member in &cluster.members {
+            let Some(&(subject, sample)) = labels.get(&member.face_id) else {
+                continue;
+            };
+            if sample <= 5 {
+                continue;
+            }
+            if let Some(person) = people.get(&subject) {
+                match member.candidate_id {
+                    Some(candidate) if candidate == *person => correct += 1,
+                    Some(_) => wrong += 1,
+                    None => abstain += 1,
+                }
+                match cluster.candidate.as_ref().map(|candidate| candidate.id) {
+                    Some(candidate) if candidate == *person => group_correct += 1,
+                    Some(_) => group_wrong += 1,
+                    None => group_no_hint += 1,
+                }
+            } else {
+                if member.candidate_id.is_some() {
+                    false_accept += 1;
+                } else {
+                    correct_absent += 1;
+                }
+                if cluster.candidate.is_some() {
+                    group_absent_hint += 1;
+                }
+            }
+        }
+    }
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({
+            "dataset":"AT&T Database of Faces; saved production YuNet/SFace vectors",
+            "protocol":"Subjects 1–30 enrolled with images 1–5. Images 6–10 tested. Subjects 31–40 absent from names.",
+            "enrolled": enrolled, "single_face_detections":labels.len(),
+            "face": {"correct":correct,"wrong":wrong,"abstain":abstain,"unknown_false_accept":false_accept,"unknown_no_hint":correct_absent},
+            "group": {"correct_card_for_labeled_member":group_correct,"wrong_card_for_labeled_member":group_wrong,
+                "labeled_member_no_hint":group_no_hint,"unknown_member_in_named_group":group_absent_hint,
+                "mixed_or_same_photo":clusters.iter().filter(|group|group.mixed).count()},
+            "notes":"The current Rust group and identity scorer measures hints before human review. Group counts include members left unselected by default."
+        }))?
+    );
+    Ok(())
+}
+
 fn main() {
     if let Err(e) = run() {
         eprintln!("{e}");

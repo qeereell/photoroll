@@ -52,7 +52,12 @@ export const api={
   peopleSummary:()=>invoke<PeopleSummary>('people_query',{query:{mode:'summary'}}),
   peopleFaces:(query:PeopleQuery)=>invoke<Page<Face>>('people_query',{query}),
   clusters:(threshold?:number)=>invoke<FaceCluster[]>('people_query',{query:{mode:'clusters',threshold}}),
+  clusterOverview:()=>invoke<ClusterOverview>('people_query',{query:{mode:'cluster_overview'}}),
+  photoMatch:(face_id:number)=>invoke<PhotoMatch>('people_query',{query:{mode:'photo_match',face_id}}),
+  latestPeopleBatch:()=>invoke<PeopleBatch|null>('people_query',{query:{mode:'latest_batch'}}),
   suggestions:(person_id:number,after=0,include_weak=false)=>invoke<Suggestions>('people_query',{query:{mode:'suggestions',person_id,after,include_weak}}),
+  profileSuggestion:(person_id:number)=>invoke<ProfileSuggestion>('people_query',{query:{mode:'profile_suggestion',person_id}}),
+  assignableFaces:(person_id:number,face_ids:number[])=>invoke<number[]>('people_query',{query:{mode:'assignable_faces',person_id,face_ids}}),
   peopleChange:(change:PeopleChange)=>invoke<number|null>('people_change',{change}),
   faceImage:(faceId:number,crop?:number[],personId?:number)=>invoke<string>('face_image',{faceId,crop:crop||null,personId:personId??null}),
   faceStatus:()=>invoke<FaceState>('face_status'),
@@ -99,12 +104,22 @@ export function formatBytes(bytes: number): string {
 }
 export interface Page<T>{total:number;offset:number;items:T[]}
 export interface Person{id:number;name:string;photo_count:number;portrait_face:number|null;portrait_file:string|null;review_count:number}
-export interface Face{id:number;photo_id:number;path:string;content_revision:number;width:number;height:number;bounds:number[];person_id:number|null;person_name:string|null;current:boolean;decision:string|null;score:number|null;not_face:boolean}
-export interface FaceCluster{id:number;representative_face_id:number;representative_photo_id:number;representative_path:string;face_ids:number[];photo_ids:number[];count:number;avg_score:number}
+export interface Face{id:number;photo_id:number;path:string;content_revision:number;width:number;height:number;bounds:number[];person_id:number|null;person_name:string|null;current:boolean;decision:string|null;score:number|null;not_face:boolean;reference:boolean}
+export interface NamedMatch{id:number;name:string}
+export interface ReviewMember{face_id:number;photo_id:number;path:string;candidate_id:number|null}
+export interface PeopleBatch{id:number;photo_count:number}
+export interface PhotoMatch{candidate:NamedMatch|null;extras:ReviewMember[]}
+export interface FaceCluster{id:number;representative_face_id:number;representative_photo_id:number;representative_path:string;face_ids:number[];photo_ids:number[];count:number;avg_score:number;members:ReviewMember[];candidate:NamedMatch|null;mixed:boolean}
+export interface ClusterOverview {
+  profiles:{person:NamedMatch;representative_face_id:number;face_count:number;photo_count:number}[];
+  groups:FaceCluster[];
+}
 export interface PeopleSummary{photos:number;analyzed:number;unknown:number;review:number}
 export interface PeopleQuery{mode?:string;offset?:number;limit?:number;search?:string;person_id?:number|null;photo_id?:number|null;threshold?:number}
 export interface Suggestions{items:Face[];next:number|null;examined:number;reference_count:number;negative_count:number;eligible:number;minimum_score:number;pipeline:string|null}
-export type PeopleChange={action:'correct';face_id:number;source:number;target:number|null;name:string|null}|{action:'not_face';face_id:number;value:boolean}|{action:'create';name:string;face_id:number|null}|{action:'rename';person_id:number;name:string}|{action:'decide';face_id:number;person_id:number;decision:'confirmed'|'rejected'|'unsure'}|{action:'remove';face_id:number}|{action:'merge';source:number;target:number}|{action:'relink';old_face:number;new_face:number}|{action:'batch_assign';face_ids:number[];person_id:number|null;name:string|null};
+export interface ProfileSuggestion{items:Face[];preselected_face_ids:number[];source_count:number}
+export interface SuggestionRefresh{person_id:number;revision:number;new_photo_count:number}
+export type PeopleChange={action:'apply_profile_suggestion';profile_id:number;person_id:number;face_ids:number[];rejected_face_ids:number[]}|{action:'clear_rejection';face_id:number;person_id:number}|{action:'correct';face_id:number;source:number;target:number|null;name:string|null}|{action:'not_face';face_id:number;value:boolean}|{action:'create';name:string;face_id:number|null}|{action:'rename';person_id:number;name:string}|{action:'decide';face_id:number;person_id:number;decision:'confirmed'|'rejected'|'unsure'}|{action:'remove';face_id:number}|{action:'merge';source:number;target:number}|{action:'relink';old_face:number;new_face:number}|{action:'batch_assign';face_ids:number[];person_id:number|null;name:string|null;direct_face_id?:number}|{action:'name_face';face_id:number;person_id:number|null;name:string|null}|{action:'undo_batch';batch_id:number}|{action:'reject_hint'|'confirm_assigned';face_id:number;person_id:number};
 export const assetUrl=(path:string)=>convertFileSrc(path);
 export const fileName=(path:string)=>path.split(/[\\/]/).filter(Boolean).at(-1)||path;
 export const readableError=(error:unknown)=>typeof error==='string'?error:'Не удалось выполнить действие. Попробуйте ещё раз.';

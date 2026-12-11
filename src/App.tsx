@@ -9,7 +9,7 @@ import Gallery from './Gallery';
 import Events from './Events';
 import {PinRow,PinSidebar,usePins} from './Pins';
 import {resetFaceImages} from './FaceImage';
-import type {Person,PhotoEvent,PinItem} from './api';
+import type {Person,PhotoEvent,PinItem,SuggestionRefresh} from './api';
 import Albums, {AlbumPicker, albumQuery} from './Albums';
 import Videos from './Videos';
 import Screenshots from './Screenshots';
@@ -54,6 +54,18 @@ const steps=[
 export default function App(){
   const faces=useFaceAnalysis();
   const updates=useUpdates();
+  const [suggestionRefreshes,setSuggestionRefreshes]=useState<Record<number,SuggestionRefresh>>({});
+  useEffect(()=>{
+    let active=true;
+    const subscription=listen<SuggestionRefresh>('people-suggestion-refreshed',({payload})=>{
+      if(active)setSuggestionRefreshes(previous=>{
+        const latest=previous[payload.person_id];
+        if(latest&&latest.revision>=payload.revision)return previous;
+        return {...previous,[payload.person_id]:payload};
+      });
+    });
+    return ()=>{active=false;void subscription.then(unlisten=>unlisten()).catch(()=>{});};
+  },[]);
   const [booted,setBooted]=useState(false);const [roots,setRoots]=useState<Root[]>([]);
   const [view,setView]=useState<'home'|'all'|'favorites'|'people'|'scan'|'videos'|'screenshots'|'events'|'albums'|'duplicates'|'memory'|'places'>('home');const [rootId,setRootId]=useState<number|null>(null);
   const [placesFavorite,setPlacesFavorite]=useState(false);
@@ -163,8 +175,10 @@ export default function App(){
       if(value.id){
         const statusChanged=previousJob!==value.id||previous!==value.status;
         if(lastRefresh.job!==value.id)lastRefresh={job:value.id,at:performance.now()};
+        // Object recognition writes search labels. Discovery still emits catalog
+        // updates, and labels are picked up when the job pauses or finishes.
         if((statusChanged&&(!running||value.status==='paused'))||
-          (running&&performance.now()-lastRefresh.at>1500))void refreshCatalog(value.id);
+          (running&&value.mode!=='objects'&&performance.now()-lastRefresh.at>1500))void refreshCatalog(value.id);
       }
       previous=value.status;previousJob=value.id;
     }}catch(e){if(active)setError(readableError(e));}finally{if(active)timer=setTimeout(poll,250);}}
@@ -248,7 +262,7 @@ export default function App(){
             {isOverallPaused
               ?'Анализ на паузе'
               :job?.stage!=='faces'
-              ?(job?.stage==='media'?'Готовим миниатюры…':job?.stage==='videos'?'Готовим видео…':'Ищем фото и видео…')
+              ?(job?.stage==='media'?'Готовим миниатюры…':job?.stage==='videos'?'Готовим видео…':job?.stage==='objects'?'Распознаём объекты и сцены…':'Ищем фото и видео…')
               :`Идёт анализ ${nf.format(activeTotal)} фото`}
           </div>
           <div className="sidebar-scan-progress-row">
@@ -304,7 +318,7 @@ export default function App(){
     </>:view==='albums'?<Albums key={albumId??'list'} id={albumId} onSelect={setAlbumId} revision={revision} size={size} onOpen={(p,id)=>{setAlbumViewer(id);setPhoto(p);}} onError={setError}/>:view==='events'?(
       <Events key={pinRoute?.key??'events'} pins={pins} initial={pinRoute?.event} onCurrentChange={setCurrentEventId} onOpen={(p,eventId)=>{setViewerStack(null);setViewerScreenshotCategory(null);setPhoto(p);setEventViewerId(eventId);}} onError={setError} onCreate={()=>{setEventTargetId(null);setView('all');setRootId(null);setForceEventSelect(n=>n+1);}} onAdd={id=>{setEventTargetId(id);setView('all');setRootId(null);setForceEventSelect(n=>n+1);}}/>
     ):view==='people'?(
-      <People key={pinRoute?.key??'people'} pins={pins} initial={pinRoute?.person} onCurrentChange={setCurrentPersonId} analysisStatus={faces.state?.progress.status||'idle'} onAnalyze={()=>navigate('scan')} onAddFolder={addFolder} onError={setError}/>
+      <People key={pinRoute?.key??'people'} pins={pins} initial={pinRoute?.person} suggestionRefreshes={suggestionRefreshes} onCurrentChange={setCurrentPersonId} analysisStatus={faces.state?.progress.status||'idle'} onAnalyze={()=>navigate('scan')} onViewPhotos={()=>navigate('all')} onAddFolder={addFolder} onError={setError}/>
     ):view==='screenshots'?(
       <Screenshots revision={revision} onOpenPhoto={(p,category)=>{setViewerStack(null);setViewerScreenshotCategory(category);setPhoto(p);}} onUpdateCount={()=>{api.screenshotCount().then(setScreenshotCount);setRevision(r=>r+1);}} onError={setError}/>
     ):view==='duplicates'?(
@@ -375,6 +389,7 @@ export default function App(){
             scanning={isOverallActive}
             onReset={()=>{
               smart.reset();resetFaceImages();navigation.current++;setPinRoute(null);
+              setSuggestionRefreshes({});
               setRoots([]);
               setCount(0);
               setPhoto(null);

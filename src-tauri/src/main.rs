@@ -151,6 +151,8 @@ struct PeopleQuery {
     search: String,
     person_id: Option<i64>,
     photo_id: Option<i64>,
+    face_id: Option<i64>,
+    face_ids: Vec<i64>,
     after: i64,
     include_weak: bool,
     threshold: Option<f32>,
@@ -164,6 +166,8 @@ impl Default for PeopleQuery {
             search: String::new(),
             person_id: None,
             photo_id: None,
+            face_id: None,
+            face_ids: Vec::new(),
             after: 0,
             include_weak: false,
             threshold: None,
@@ -201,11 +205,25 @@ async fn people_query(
                     )
                     .map_err(error)?,
             ),
+            "suggestion_mosaic" => serde_json::to_value(
+                store.suggestion_mosaic(query.person_id.ok_or("Выберите человека")?).map_err(error)?,
+            ),
+            "profile_suggestion" => serde_json::to_value(
+                store.profile_suggestion(query.person_id.ok_or("Выберите человека")?).map_err(error)?,
+            ),
+            "assignable_faces" => serde_json::to_value(
+                store.assignable_faces(query.person_id.ok_or("Выберите человека")?, &query.face_ids).map_err(error)?,
+            ),
             "clusters" => serde_json::to_value(
                 store
-                    .clusters(query.threshold.unwrap_or(0.65))
+                    .clusters(query.threshold.unwrap_or(photobase_faces::people::DEFAULT_GROUP_THRESHOLD))
                     .map_err(error)?,
             ),
+            "cluster_overview" => serde_json::to_value(store.cluster_overview().map_err(error)?),
+            "photo_match" => serde_json::to_value(
+                store.photo_match(query.face_id.ok_or("Выберите лицо")?).map_err(error)?,
+            ),
+            "latest_batch" => serde_json::to_value(store.latest_batch().map_err(error)?),
             _ => serde_json::to_value(
                 store
                     .faces(&photobase_faces::people::FaceQuery {
@@ -225,18 +243,23 @@ async fn people_query(
 }
 #[tauri::command]
 async fn people_change(
+    app: tauri::AppHandle,
     state: LibraryState<'_>,
     change: photobase_faces::people::Change,
 ) -> Result<Option<i64>, String> {
     let identities = state.identities.clone();
     let database = state.database.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let (id, refresh) = tauri::async_runtime::spawn_blocking(move || {
         photobase_faces::people::PeopleStore::open(&identities, &database)
-            .and_then(|mut store| store.change(change))
+            .and_then(|mut store| store.change_with_refresh(change))
             .map_err(error)
     })
     .await
-    .map_err(error)?
+    .map_err(error)??;
+    if let Some(refresh) = refresh {
+        let _ = app.emit("people-suggestion-refreshed", refresh);
+    }
+    Ok(id)
 }
 #[tauri::command]
 async fn face_image(

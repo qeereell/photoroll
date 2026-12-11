@@ -25,7 +25,19 @@ export function useSmartFolders(context:{filters:Filters;search:string;favoriteO
  const rules:SmartRules={search:context.search.trim(),favorite_only:context.favoriteOnly,root,people:filters.people.map(p=>({id:p.id,label:p.name})),people_epoch:filters.people.length?epoch:null,year:filters.year,month:filters.month,place:filters.place?{id:Number(filters.place.value),label:filters.place.label}:null,camera:filters.camera?.value??null};
  const dirty=!!selected&&signature(rules)!==signature(selected.rules);
  useEffect(()=>{if(!filters.people.length)setEpoch(null);},[filters.people.length]);
- useEffect(()=>{let active=true;const request=++sequence.current;setLoading(true);setLoadError('');smartApi.list().then(items=>{if(active&&request===sequence.current){setFolders(items);setLoading(false);}}).catch(e=>{if(active&&request===sequence.current){setLoadError(readableError(e));setLoading(false);}});return()=>{active=false;};},[context.revision,retry]);
+ useEffect(()=>{
+  let active=true;
+  const request=++sequence.current;
+  // Keep the current sidebar visible while catalog changes are resolved.
+  smartApi.list().then(items=>{
+   if(!active||request!==sequence.current)return;
+   setFolders(items);setLoadError('');setLoading(false);
+  }).catch(e=>{
+   if(!active||request!==sequence.current)return;
+   setLoadError(readableError(e));setLoading(false);
+  });
+  return()=>{active=false;};
+ },[context.revision,retry]);
  function apply(folder:SmartFolder){setSelected(folder);setEpoch(folder.rules.people_epoch);context.apply(folder.rules);setNotice('');setError('');}
  function leave(action:()=>void){if(pending)return;if(dirty){next.current=()=>{setSelected(null);setEpoch(null);setNotice('');action();};setLeaving(true);}else{setSelected(null);setEpoch(null);setNotice('');action();}}
  function open(folder:SmartFolder){if(pending)return;const action=()=>apply(folder);if(dirty){next.current=action;setLeaving(true);}else action();}
@@ -47,7 +59,7 @@ export function useSmartFolders(context:{filters:Filters;search:string;favoriteO
   retry:()=>setRetry(n=>n+1),open,leave,
   cancel:()=>{if(selected&&!pending)apply(selected);},
   reselectPeople:()=>{setEpoch(null);context.apply({...rules,people:[],people_epoch:null});},
-  reset:()=>{setSelected(null);setEpoch(null);setFolders([]);setNotice('');setError('');setRetry(n=>n+1);},
+  reset:()=>{++sequence.current;setSelected(null);setEpoch(null);setFolders([]);setLoading(true);setLoadError('');setNotice('');setError('');setRetry(n=>n+1);},
   selectDialog:(value:'create'|'rename'|'delete')=>{setError('');setName(value==='rename'?selected?.name??'':'');setDialog(value);},
   closeDialog:()=>{if(!pending)setDialog(null);},setName,
   save:()=>{if(selected)void change({action:'update',id:selected.id,revision:selected.revision,rules},'Условия Smart-папки сохранены.');},

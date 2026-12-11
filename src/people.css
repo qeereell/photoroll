@@ -32,20 +32,91 @@
 .secondary-actions{border-top:1px dashed var(--border);padding-top:12px;margin-top:4px}
 
 /* Кластеры (группы похожих лиц) */
-.clusters-intro{margin-bottom:16px}
-.clusters-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:20px 16px;align-items:start}
+.cluster-overview,.cluster-overview section,.cluster-mosaic{display:grid;gap:12px}
+.cluster-overview{gap:20px}
+.cluster-overview h2{font-size:18px}
+.cluster-profile-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:8px}
+.cluster-profile,.cluster-single{display:flex;justify-content:flex-start;gap:10px;min-width:0;white-space:normal;text-align:start;padding:8px 12px}
+.cluster-profile>svg,.cluster-singles summary>svg{flex:none;color:var(--text-secondary)}
+.cluster-list-portrait{display:block;width:40px;height:40px;flex:none;border-radius:50%;overflow:hidden;background:var(--surface-muted)}
+.cluster-list-portrait img{width:100%;height:100%;object-fit:cover}
+.cluster-list-label{display:grid;gap:2px;min-width:0;flex:1;overflow-wrap:anywhere}
+.cluster-singles{border:1px solid var(--border);border-radius:12px;background:var(--surface)}
+.cluster-singles summary{display:flex;align-items:center;gap:10px;min-height:44px;padding:8px 12px;cursor:pointer;list-style:none;border-radius:inherit;font-weight:600}
+.cluster-singles summary::-webkit-details-marker{display:none}
+.cluster-singles summary .muted{margin-inline-start:auto;font-variant-numeric:tabular-nums}
+.cluster-singles summary:hover{background:var(--surface-muted)}
+.cluster-singles summary:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.cluster-singles[open] summary>svg{transform:rotate(90deg)}
+.cluster-singles-body{padding:8px 12px 12px}
+.cluster-back{justify-self:start}
+.clusters-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(220px,100%),1fr));gap:20px 16px;align-items:start}
 .cluster-card{display:flex;flex-direction:column;gap:12px;background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:16px;transition:box-shadow 0.2s,border-color 0.2s}
 .cluster-card:hover{border-color:var(--accent);box-shadow:0 4px 16px rgba(0,0,0,0.06)}
 .cluster-avatar-stack{position:relative;width:128px;height:128px;margin:0 auto}
 .cluster-portrait{width:100%;height:100%;border-radius:50%;overflow:hidden}
-.cluster-badge-count{position:absolute;bottom:0;right:0;background:var(--accent);color:#fff;font-size:12px;font-weight:600;padding:3px 9px;border-radius:12px;box-shadow:0 2px 6px rgba(0,0,0,0.25)}
 .cluster-body{display:flex;flex-direction:column;align-items:center;text-align:center;gap:6px}
 .cluster-body strong{font-size:16px;font-weight:600}
 .cluster-identify-btn{margin-top:6px;width:100%;display:inline-flex;align-items:center;justify-content:center;gap:8px}
 
-.cluster-naming-modal{display:flex;flex-direction:column;gap:16px}
-.cluster-preview-header{display:flex;align-items:center;gap:14px;padding-bottom:12px;border-bottom:1px solid var(--border)}
-.cluster-preview-header strong{font-size:16px}
-.cluster-or-divider{display:flex;align-items:center;text-align:center;color:var(--text-secondary);font-size:12px;margin:8px 0}
-.cluster-or-divider::before,.cluster-or-divider::after{content:'';flex:1;border-bottom:1px solid var(--border)}
-.cluster-or-divider span{padding:0 8px}
+.people-review{width:760px}
+.people-review-fields{border:0;margin:0;min-width:0}
+.people-review .review-photo{max-width:100%;margin-inline:auto}
+.people-review .review-photo>img{max-height:34vh}
+.review-selection{display:grid;gap:12px;min-width:0}
+.review-figure{display:grid;gap:8px;margin:0;min-width:0;text-align:center}
+.review-figure .face-source{justify-self:center}
+.review-figure figcaption{color:var(--text-secondary);overflow-wrap:anywhere}
+.review-members{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(224px,100%),1fr));gap:8px;max-height:250px;overflow:auto;padding:4px}
+.review-member{display:flex;align-items:center;gap:8px;padding:4px;min-width:0;border:1px solid var(--border);border-radius:8px}
+.review-member>button{display:flex;align-items:center;justify-content:flex-start;gap:8px;min-width:0;flex:1;text-align:left;white-space:normal;overflow-wrap:anywhere;padding:4px}
+.review-member>button[aria-pressed=true],.people-review .people-actions>button[aria-pressed=true],.people-review .face-strip-card[aria-pressed=true]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.review-member label{display:flex;align-items:center;gap:5px;min-height:44px;padding-inline:4px;cursor:pointer}
+.review-member input[type=checkbox]{height:18px;width:18px;padding:0;accent-color:var(--accent)}
+.people-review .face-strip-thumb{width:44px;height:44px}
+.review-member small,.people-review .face-strip-card small{display:block;color:var(--text-secondary)}
+.review-question,.review-undo{display:grid;gap:8px;padding:12px;border:1px solid var(--border);border-radius:10px}
+.review-undo .people-actions{align-items:center}
+.people-section>.review-undo{margin-top:12px}
+.review-question strong,.cluster-body strong{overflow-wrap:anywhere;max-width:100%}
+.review-name{display:grid;gap:6px}
+.review-confirm{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;padding-top:12px;border-top:1px solid var(--border)}
+
+.suggestion-switch{margin:0 0 12px}
+.suggestion-switch button,.suggestion-profile button,.suggestion-tools button{white-space:normal}
+.suggestion-mosaic{display:grid;gap:16px;min-width:0;padding:clamp(12px,2.4vw,28px);border:1px solid var(--border);border-radius:16px;background:var(--surface)}
+.suggestion-header{display:grid;gap:12px}
+.suggestion-header h2,.suggestion-profile{overflow-wrap:anywhere}
+.suggestion-header p{margin:4px 0 0;color:var(--text-secondary)}
+.suggestion-profile,.suggestion-tools,.suggestion-pages{display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap}
+.suggestion-profile strong{margin-inline-start:.35em}
+.suggestion-confirm{padding-block-end:12px;border-bottom:1px solid var(--border)}
+.suggestion-fields{min-width:0;margin:0;padding:0;border:0;display:grid;gap:16px}
+.suggestion-tools{justify-content:space-between}
+.suggestion-pages{gap:8px}
+.suggestion-pages button{width:44px}
+.suggestion-tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(104px,100%),1fr));align-items:start;gap:12px}
+.suggestion-tile{min-width:0;position:relative;display:grid;gap:4px}
+.people-section .suggestion-portrait{
+  display:grid;place-items:center;position:relative;width:100%;aspect-ratio:1;padding:0;
+  border:3px solid var(--border);border-radius:12px;background:var(--surface-muted);
+}
+.suggestion-tile[data-selected=true] .suggestion-portrait{border-color:var(--accent)}
+.suggestion-portrait img,.suggestion-portrait .face-placeholder{width:100%;height:100%;min-height:0;object-fit:cover;border-radius:8px}
+.suggestion-mark{position:absolute;inset:3px 3px auto auto;display:grid;place-items:center;width:44px;height:44px;cursor:pointer}
+.suggestion-mark input{width:22px;height:22px;margin:0;accent-color:var(--accent);cursor:inherit}
+.suggestion-mark:has(:disabled){cursor:default}
+.suggestion-file{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--text-secondary)}
+.suggestion-tile small{color:var(--text-secondary)}
+.suggestion-mosaic :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.suggestion-mosaic .review-confirm .primary{max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:left}
+@media(max-width:1000px){
+  .people-heading{gap:10px}
+  .people-heading .person-title{flex-basis:11rem}
+  .people-heading>.person-avatar{width:60px;height:60px}
+  .people-heading .person-title h1{font-size:24px;line-height:30px}
+  .suggestion-mosaic{gap:12px}
+  .suggestion-fields{gap:12px}
+}
+.people-review button:not(.face-box){min-height:44px;white-space:normal;overflow-wrap:anywhere}
+.people-review .face-box:focus-visible{outline:3px solid var(--focus);outline-offset:3px}

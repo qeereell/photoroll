@@ -3,7 +3,7 @@ use photobase_core::{
     scan_folder, ScanControl,
 };
 use photobase_faces::{
-    people::{render_face, Change, FaceQuery, PeopleStore},
+    people::{render_face, Change, FaceQuery, PeopleStore, DEFAULT_GROUP_THRESHOLD},
     store::FaceStore,
     Analysis, AnalyzedFace, Face,
 };
@@ -756,7 +756,7 @@ fn person_gallery_and_seek_skip_unassigned_photos_in_both_directions() {
 }
 
 #[test]
-fn clusters_group_similar_unknown_faces_and_batch_assign_creates_person() {
+fn same_photo_faces_require_a_choice_and_batch_can_be_undone() {
     let f = Fixture::new();
     let mut store = f.store();
     let clusters = store.clusters(0.65).unwrap();
@@ -764,20 +764,286 @@ fn clusters_group_similar_unknown_faces_and_batch_assign_creates_person() {
     assert_eq!(clusters[0].count, 2);
     assert_eq!(clusters[0].face_ids.len(), 2);
 
-    let person_id = store
+    assert!(clusters[0].mixed);
+    assert!(clusters[0].candidate.is_none());
+    assert!(store
         .change(Change::BatchAssign {
             face_ids: clusters[0].face_ids.clone(),
             person_id: None,
             name: Some("Новый Герой".into()),
+            direct_face_id: None,
+        })
+        .is_err());
+    assert!(store.people(0, 10, "").unwrap().items.is_empty());
+
+    let batch_id = store
+        .change(Change::BatchAssign {
+            face_ids: vec![clusters[0].face_ids[0]],
+            person_id: None,
+            name: Some("Новый Герой".into()),
+            direct_face_id: None,
         })
         .unwrap()
         .unwrap();
 
-    let person = store.person(person_id).unwrap();
+    let person = store.people(0, 10, "").unwrap().items.remove(0);
     assert_eq!(person.name, "Новый Герой");
     assert_eq!(person.photo_count, 1);
 
-    // After assignment, no unknown clusters remain
-    let remaining = store.clusters(0.65).unwrap();
-    assert_eq!(remaining.len(), 0);
+    assert_eq!(store.suggestions(person.id, 0).unwrap().reference_count, 0);
+    assert_eq!(store.summary().unwrap().unknown, 1);
+    drop(store);
+    let mut store = f.store();
+    assert_eq!(store.latest_batch().unwrap().unwrap().id, batch_id);
+    store.change(Change::UndoBatch { batch_id }).unwrap();
+    assert!(store.people(0, 10, "").unwrap().items.is_empty());
+    assert_eq!(store.summary().unwrap().unknown, 2);
+}
+
+#[test]
+fn identity_margin_separates_mixed_groups_and_manual_confirmation_invalidates_undo() {
+    let f = Fixture::new();
+    let source = f.root.join("originals");
+    let samples = [
+        ("a-ref", [1., 0.]),
+        ("b-ref", [0., 1.]),
+        ("a-match", [0.8, 0.6]),
+        ("b-match", [0.6, 0.8]),
+        ("ambiguous", [0.70710677, 0.70710677]),
+    ];
+    for (i, (name, _)) in samples.iter().enumerate() {
+        image::RgbImage::from_pixel(400, 200, image::Rgb([i as u8 * 35, 30, 90]))
+            .save(source.join(format!("{name}.jpg")))
+            .unwrap();
+    }
+    scan_folder(&source, &f.db, &ScanControl::default(), |_| {}).unwrap();
+    let photos = catalog::list_photos(
+        &f.db,
+        &GalleryQuery {
+            limit: 50,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut store = f.store();
+    let mut ids = Vec::new();
+    for (name, components) in samples {
+        let photo = photos
+            .items
+            .iter()
+            .find(|p| p.path.ends_with(format!("{name}.jpg")))
+            .unwrap();
+        let mut embedding = [0.; 128];
+        embedding[..2].copy_from_slice(&components);
+        FaceStore::open(&f.faces)
+            .unwrap()
+            .save_current(
+                &f.db,
+                photo,
+                "v2",
+                &Analysis {
+                    width: 400,
+                    height: 200,
+                    detection_ms: 0.,
+                    recognition_ms: 0.,
+                    faces: vec![AnalyzedFace {
+                        face: Face {
+                            bounds: [20., 40., 80., 80.],
+                            landmarks: [[1., 1.]; 5],
+                            detector_score: 0.99,
+                        },
+                        embedding: Some(embedding.to_vec()),
+                        review_reason: None,
+                    }],
+                },
+            )
+            .unwrap();
+        ids.push(
+            store
+                .faces(&FaceQuery {
+                    mode: "photo".into(),
+                    photo_id: Some(photo.id),
+                    limit: 10,
+                    ..Default::default()
+                })
+                .unwrap()
+                .items[0]
+                .id,
+        );
+    }
+    let [a_ref, b_ref, a_face, b_face, ambiguous] = ids.try_into().unwrap();
+    let a = store
+        .change(Change::Create {
+            name: "А".into(),
+            face_id: Some(a_ref),
+        })
+        .unwrap()
+        .unwrap();
+    let b = store
+        .change(Change::Create {
+            name: "Б".into(),
+            face_id: Some(b_ref),
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(store.photo_match(a_face).unwrap().candidate.unwrap().id, a);
+    assert_eq!(store.photo_match(b_face).unwrap().candidate.unwrap().id, b);
+    assert!(store.photo_match(ambiguous).unwrap().candidate.is_none());
+    let groups = store.clusters(0.65).unwrap();
+    let mixed = groups
+        .iter()
+        .find(|g| g.face_ids.contains(&a_face))
+        .unwrap();
+    assert!(mixed.face_ids.contains(&b_face) && mixed.mixed && mixed.candidate.is_none());
+    assert!(store.profile_suggestion(a).unwrap().items.is_empty());
+    assert!(store.profile_suggestion(b).unwrap().items.is_empty());
+
+    store
+        .change(Change::RejectHint {
+            face_id: b_face,
+            person_id: a,
+        })
+        .unwrap();
+    assert!(store
+        .change(Change::BatchAssign {
+            face_ids: vec![a_face, b_face],
+            person_id: Some(a),
+            name: None,
+            direct_face_id: None
+        })
+        .is_err());
+    assert_eq!(store.face(a_face).unwrap().person_id, None);
+    let batch = store
+        .change(Change::BatchAssign {
+            face_ids: vec![a_face],
+            person_id: Some(a),
+            name: None,
+            direct_face_id: None,
+        })
+        .unwrap()
+        .unwrap();
+    assert!(!store.face(a_face).unwrap().reference);
+    store
+        .change(Change::ConfirmAssigned {
+            face_id: a_face,
+            person_id: a,
+        })
+        .unwrap();
+    assert!(store.face(a_face).unwrap().reference);
+    assert!(store.change(Change::UndoBatch { batch_id: batch }).is_err());
+    assert_eq!(store.face(a_face).unwrap().person_id, Some(a));
+}
+
+#[test]
+fn profile_suggestion_combines_unanimous_groups_without_preselecting_overlapping_frames() {
+    let f = Fixture::new();
+    let source = f.root.join("originals");
+    let samples: [(&str, &[[f32; 6]]); 9] = [
+        ("a-reference", &[[1., 0., 0., 0., 0., 0.]]),
+        ("b-reference", &[[0., 1., 0., 0., 0., 0.]]),
+        ("overlap", &[[0.70, 0., 0.714, 0., 0., 0.], [0.70, 0., -0.714, 0., 0., 0.]]),
+        ("positive", &[[0.70, 0., 0.714, 0., 0., 0.]]),
+        ("negative", &[[0.70, 0., -0.714, 0., 0., 0.]]),
+        ("below-threshold", &[[0.58, 0., 0., 0.815, 0., 0.]]),
+        ("b-only", &[[0., 0.74, 0., 0., 0.673, 0.]]),
+        ("rejected", &[[0.56, 0., 0., 0., 0., 0.828]]),
+        ("already-assigned", &[[0.56, 0., 0., 0., 0., -0.828], [1., 0., 0., 0., 0., 0.]]),
+    ];
+    for (name, _) in samples {
+        std::fs::copy(&f.photo.path, source.join(format!("{name}.jpg"))).unwrap();
+    }
+    scan_folder(&source, &f.db, &ScanControl::default(), |_| {}).unwrap();
+    let photos = catalog::list_photos(
+        &f.db,
+        &GalleryQuery { limit: 50, ..Default::default() },
+    ).unwrap();
+    let mut store = f.store();
+    let mut faces = FaceStore::open(&f.faces).unwrap();
+    let mut ids = std::collections::HashMap::new();
+    for (name, vectors) in samples {
+        let photo = photos.items.iter().find(|p| p.path.ends_with(format!("{name}.jpg"))).unwrap();
+        let frames = vectors.iter().enumerate().map(|(index, components)| {
+            let mut embedding = [0.; 128];
+            embedding[..components.len()].copy_from_slice(components);
+            AnalyzedFace {
+                face: Face {
+                    bounds: [20. + index as f32 * 230., 40., 80., 80.],
+                    landmarks: [[1., 1.]; 5],
+                    detector_score: 0.99,
+                },
+                embedding: Some(photobase_faces::normalize(&embedding).unwrap()),
+                review_reason: None,
+            }
+        }).collect();
+        faces.save_current(&f.db, photo, "v2", &Analysis {
+            width: 400,
+            height: 200,
+            detection_ms: 0.,
+            recognition_ms: 0.,
+            faces: frames,
+        }).unwrap();
+        let mut query = Fixture::query("photo", None);
+        query.photo_id = Some(photo.id);
+        let mut frames = store.faces(&query).unwrap().items;
+        frames.sort_by(|x,y| x.bounds[0].total_cmp(&y.bounds[0]));
+        ids.insert(name,frames.into_iter().map(|face| face.id).collect::<Vec<_>>());
+    }
+    let a = store.change(Change::Create {
+        name: "First".into(),
+        face_id: Some(ids["a-reference"][0]),
+    }).unwrap().unwrap();
+    let b = store.change(Change::Create {
+        name: "Second".into(),
+        face_id: Some(ids["b-reference"][0]),
+    }).unwrap().unwrap();
+    store.change(Change::NameFace {
+        face_id: ids["already-assigned"][1],
+        person_id: Some(a),
+        name: None,
+    }).unwrap();
+    store.change(Change::RejectHint { face_id: ids["rejected"][0], person_id: a }).unwrap();
+
+    let card = store.profile_suggestion(a).unwrap();
+    assert_eq!(card.source_count,3);
+    let mut shown: Vec<_> = card.items.iter().map(|face| face.id).collect();
+    shown.sort_unstable();
+    let mut expected = ids["overlap"].clone();
+    for key in ["positive", "negative", "below-threshold"] {
+        expected.push(ids[key][0]);
+    }
+    expected.sort_unstable();
+    assert_eq!(shown,expected);
+    let mut checked = card.preselected_face_ids;
+    checked.sort_unstable();
+    let mut expected = [ids["positive"][0],ids["negative"][0]];
+    expected.sort_unstable();
+    assert_eq!(checked,expected);
+    let card = store.profile_suggestion(b).unwrap();
+    assert_eq!(card.source_count,1);
+    assert_eq!(card.preselected_face_ids,ids["b-only"]);
+
+    let excluded = ids["positive"][0];
+    store.change(Change::ApplyProfileSuggestion {
+        profile_id: a, person_id: a, face_ids: vec![], rejected_face_ids: vec![excluded],
+    }).unwrap();
+    drop(store);
+    let store = f.store();
+    let overview = store.cluster_overview().unwrap();
+    let cards: Vec<_> = overview.profiles.iter().map(|profile| {
+        let card = store.profile_suggestion(profile.person.id).unwrap();
+        assert_eq!(profile.face_count, card.items.len());
+        assert_eq!(profile.photo_count, card.items.iter().map(|face| face.photo_id)
+            .collect::<std::collections::HashSet<_>>().len());
+        card
+    }).collect();
+    assert_eq!(cards.len(), 2);
+    let mut displayed: Vec<_> = cards.iter().flat_map(|card| card.items.iter().map(|face| face.id))
+        .chain(overview.groups.iter().flat_map(|group| group.face_ids.iter().copied())).collect();
+    displayed.sort_unstable();
+    let mut original: Vec<_> = store.clusters(DEFAULT_GROUP_THRESHOLD).unwrap()
+        .into_iter().flat_map(|group| group.face_ids).collect();
+    original.sort_unstable();
+    assert_eq!(displayed, original);
+    assert!(overview.groups.iter().any(|group| group.face_ids == [excluded]));
+    assert!(cards.iter().all(|card| !card.items.iter().any(|face| face.id == excluded)));
 }

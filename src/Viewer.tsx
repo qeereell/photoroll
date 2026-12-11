@@ -2,9 +2,10 @@ import {useCallback,useEffect,useRef,useState} from 'react';
 import type {CSSProperties} from 'react';
 import {isTauri} from '@tauri-apps/api/core';
 import {getCurrentWindow} from '@tauri-apps/api/window';
-import {ChevronLeft,ChevronRight,Heart,Info,Maximize,Minimize,Minus,Plus,X} from 'lucide-react';
+import {ChevronLeft,ChevronRight,Heart,Info,Maximize,Minimize,Minus,Plus,Users,X} from 'lucide-react';
 import {api,assetUrl,fileName,readableError} from './api';
 import type {Neighbors,Photo,Portrait,Query} from './api';
+import {PhotoPeopleReview} from './PeopleReview';
 
 type Props={revision?:number;singlePhoto?:boolean;photo:Photo;query:Omit<Query,'offset'|'limit'>;onClose:()=>void;onChanged:()=>void;onError:(message:string)=>void};
 const nf=new Intl.NumberFormat('ru-RU');
@@ -23,6 +24,7 @@ export default function Viewer({photo:initialPhoto,query,revision=0,singlePhoto=
   const [actionError,setActionError]=useState('');
   const [zoom,setZoom]=useState(1);
   const [showInfo,setShowInfo]=useState(false);
+  const [showFaces,setShowFaces]=useState(false);
   const [favorite,setFavorite]=useState(initialPhoto.favorite);
   const [favoriteBusy,setFavoriteBusy]=useState(false);
   const [original,setOriginal]=useState(false);
@@ -213,6 +215,7 @@ export default function Viewer({photo:initialPhoto,query,revision=0,singlePhoto=
 
   useEffect(()=>{
     const keydown=(event:KeyboardEvent)=>{
+      if(showFaces)return;
       if(event.target instanceof HTMLElement&&event.target.closest('input,textarea,select,[contenteditable="true"]'))return;
       if(event.altKey||event.ctrlKey||event.metaKey)return;
       if(event.key==='ArrowLeft'||event.key==='ArrowRight'){
@@ -227,7 +230,7 @@ export default function Viewer({photo:initialPhoto,query,revision=0,singlePhoto=
     };
     document.addEventListener('keydown',keydown,true);
     return()=>document.removeEventListener('keydown',keydown,true);
-  },[navigate,close,setFull,toggleFullscreen]);
+  },[navigate,close,setFull,toggleFullscreen,showFaces]);
 
   useEffect(()=>{
     const node=stage.current;if(!node)return;
@@ -296,7 +299,7 @@ export default function Viewer({photo:initialPhoto,query,revision=0,singlePhoto=
   const pictureStyle={width:fittedWidth*zoom,height:fittedHeight*zoom} as CSSProperties;
   const dt=details?.taken_at?new Date(details.taken_at):new Date(Number(BigInt(photo.modified_ns)/1000000n));
 
-  return <dialog ref={dialog} className={`photo-viewer ${controls?'controls-visible':''}`} aria-label={`Просмотр фотографии: ${fileName(photo.path)}`} onPointerMove={reveal} onCancel={event=>{event.preventDefault();if(fullscreenRef.current)void setFull(false).catch(error=>setActionError(readableError(error)));else void close();}}>
+  return <><dialog ref={dialog} className={`photo-viewer ${controls?'controls-visible':''}`} aria-label={`Просмотр фотографии: ${fileName(photo.path)}`} onPointerMove={reveal} onCancel={event=>{event.preventDefault();if(fullscreenRef.current)void setFull(false).catch(error=>setActionError(readableError(error)));else void close();}}>
     <div className="viewer-stage" ref={stage} aria-label="Фотография">
       {failure?<div className="viewer-empty" role="alert"><h2>Предпросмотр недоступен</h2><p>{failure}</p><button type="button" onClick={openOriginal}>{rawPreview?'Открыть полное JPEG-превью':'Открыть оригинал'}</button></div>:image?<div className="viewer-picture" style={pictureStyle}>
         <img src={image} alt={fileName(photo.path)} draggable={false} onError={()=>setFailure('Не удалось отобразить этот формат изображения.')}/>
@@ -305,6 +308,7 @@ export default function Viewer({photo:initialPhoto,query,revision=0,singlePhoto=
     </div>
     <div className="viewer-caption viewer-chrome" aria-live="polite">{fileName(photo.path)}</div>
     <div className="viewer-controls viewer-chrome" aria-label="Управление просмотром">
+      <button type="button" className="icon-button" aria-label="Лица на фотографии" title="Лица на фотографии" onClick={()=>{setShowFaces(true);reveal();}}><Users size={20}/></button>
       <button type="button" className="icon-button" aria-label="Сведения о фотографии" aria-pressed={showInfo} title="Сведения о фотографии" onClick={()=>{setShowInfo(!showInfo);reveal();}}><Info size={20}/></button>
       <button type="button" className="icon-button" aria-label={fullscreen?'Выйти из полноэкранного режима':'На весь экран'} title={fullscreen?'Выйти из полноэкранного режима (Esc)':'На весь экран (F)'} disabled={fullscreenBusy} onClick={()=>void toggleFullscreen()}>{fullscreen?<Minimize size={20}/>:<Maximize size={20}/>}</button>
       <button type="button" className="icon-button" aria-label="Закрыть фотографию" title="Закрыть (Esc)" onClick={()=>void close()}><X size={21}/></button>
@@ -341,5 +345,7 @@ export default function Viewer({photo:initialPhoto,query,revision=0,singlePhoto=
       </dd></>}
     </dl></aside>}
     {actionError&&<div className="viewer-action-error" role="alert"><span>{actionError}</span><button type="button" className="icon-button" aria-label="Закрыть сообщение" onClick={()=>setActionError('')}><X size={18}/></button></div>}
-  </dialog>;
+  </dialog>
+  {showFaces&&<PhotoPeopleReview key={photo.id} photoId={photo.id} onClose={()=>{setShowFaces(false);reveal();}}
+    onChanged={()=>{neighborCache.current.clear();setNeighborRevision(n=>n+1);onChanged();}}/>}</>;
 }

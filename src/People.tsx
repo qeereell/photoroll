@@ -1,24 +1,20 @@
 import {useEffect,useRef,useState} from 'react';
-import {ArrowLeft,Check,ChevronLeft,ChevronRight,ImageOff,Plus,Sparkles,UserCheck,Users} from 'lucide-react';
+import {ArrowLeft,Check,ImageOff,Plus,UserCheck,Users} from 'lucide-react';
 import {api,assetUrl,fileName,readableError} from './api';
-import type {Face,FaceCluster,Page,Person,PeopleChange,PeopleSummary,Photo,Preview,Suggestions} from './api';
+import type {ClusterOverview as Overview,Face,NamedMatch,Page,Person,PeopleBatch,PeopleChange,PeopleSummary,Photo,Preview,Suggestions,SuggestionRefresh} from './api';
 import FaceImage from './FaceImage';
 import {PinButton,type PinModel} from './Pins';
 import Dialog from './Dialog';
 import Gallery from './Gallery';
 import Viewer from './Viewer';
 import {ChoiceLabel,navigateChoices} from './NavigationChoice';
+import {PAGE,Paging,PersonPicker} from './PersonPicker';
+import {GroupReview,UndoPeopleBatch,type ReviewGroup} from './PeopleReview';
+import SuggestionMosaic from './SuggestionMosaic';
+import ClusterOverview from './ClusterOverview';
 import './people.css';
 
-const PAGE=48;
 const nf=new Intl.NumberFormat('ru-RU');
-function Paging({offset,total,onPage,busy=false}:{offset:number;total:number;onPage:(n:number)=>void;busy?:boolean}){return total>PAGE?<div className="people-paging" aria-label="Страницы"><button type="button" aria-label="Предыдущая страница" disabled={busy||!offset} onClick={()=>onPage(Math.max(0,offset-PAGE))}><ChevronLeft size={18}/></button><span>{nf.format(offset+1)}–{nf.format(Math.min(offset+PAGE,total))} из {nf.format(total)}</span><button type="button" aria-label="Следующая страница" disabled={busy||offset+PAGE>=total} onClick={()=>onPage(offset+PAGE)}><ChevronRight size={18}/></button></div>:null;}
-
-function PersonPicker({value,onChange,exclude}:{value:number|null;onChange:(value:number|null,name?:string)=>void;exclude?:number}){
-  const [search,setSearch]=useState('');const [offset,setOffset]=useState(0);const [page,setPage]=useState<Page<Person>|null>(null);const [error,setError]=useState('');
-  useEffect(()=>{let active=true;const timer=setTimeout(()=>{api.people({search,offset,limit:PAGE}).then(p=>{if(active){setPage(p);setError('');}}).catch(e=>{if(active)setError(readableError(e));});},150);return()=>{active=false;clearTimeout(timer);};},[search,offset]);
-  return <fieldset className="person-picker"><legend>Выберите человека</legend><input name="person-search" aria-label="Найти человека по имени" placeholder="Поиск по имени" value={search} onChange={e=>{setSearch(e.target.value);setOffset(0);}}/>{error&&<p role="alert">{error}</p>}<div className="person-options">{page?.items.filter(p=>p.id!==exclude).map(p=><label key={p.id}><input type="radio" name="person-choice" checked={p.id===value} onChange={()=>onChange(p.id,p.name)}/><span>{p.name}</span><small>{p.photo_count} фото</small></label>)}{page&&!page.items.some(p=>p.id!==exclude)&&<p className="muted">{exclude?'Других людей на этой странице нет. Можно создать нового ниже.':'Людей с таким именем пока нет.'}</p>}</div>{page&&<Paging offset={offset} total={page.total} onPage={setOffset}/>}</fieldset>;
-}
 
 function OtherPerson({face,source,onClose,onSaved}:{face:Face;source:Person;onClose:()=>void;onSaved:()=>void}){
   const [target,setTarget]=useState<number|null>(null);const [name,setName]=useState('');const [busy,setBusy]=useState(false);const [error,setError]=useState('');
@@ -27,7 +23,7 @@ function OtherPerson({face,source,onClose,onSaved}:{face:Face;source:Person;onCl
     <div className="correction-preview"><span className="person-avatar"><FaceImage faceId={face.id}/></span><p>Кто здесь изображён?<br/><span className="muted">После сохранения оно не будет предлагаться для «{source.name}».</span></p></div>
     <fieldset disabled={busy} className="correction-fields"><PersonPicker value={target} onChange={setTarget} exclude={source.id}/><button type="button" className="primary" disabled={!target} onClick={()=>void save(target,null)}>Назначить выбранному</button>
     <form onSubmit={e=>{e.preventDefault();void save(null,name);}}><label>Новый человек<input name="correction-name" maxLength={120} value={name} onChange={e=>setName(e.target.value)} placeholder="Введите имя"/></label><button type="submit" disabled={!name.trim()}>Создать и назначить</button></form>
-    <button type="button" onClick={()=>void save(null,null)}>Оставить неизвестным и отклонить</button></fieldset>
+    <button type="button" onClick={()=>void save(null,null)}>Отклонить и оставить без имени</button></fieldset>
     <button type="button" disabled={busy} onClick={onClose}>Отмена</button>{error&&<p className="people-error" role="alert">{error}</p>}{busy&&<p role="status">Сохраняем…</p>}
   </div></Dialog>;
 }
@@ -190,7 +186,7 @@ function FaceEditor({initial,person,onClose,onSaved,onOpen}:{initial:Face;person
 
         <div className="people-actions secondary-actions">
           <button type="button" disabled={busy} onClick={()=>void run(()=>api.peopleChange({action:'not_face',face_id:face.id,value:!face.not_face}))}>
-            {face.not_face?'Вернуть в неизвестные':'Не лицо / ошибка детектора'}
+            {face.not_face?'Вернуть к найденным лицам':'Не лицо / ошибка детектора'}
           </button>
           {face.person_id&&<button type="button" disabled={busy} onClick={()=>void run(()=>api.peopleChange({action:'remove',face_id:face.id}))}>
             Отвязать от {face.person_name||'человека'}
@@ -211,9 +207,10 @@ function FaceEditor({initial,person,onClose,onSaved,onOpen}:{initial:Face;person
   </div></Dialog>;
 }
 
-export default function People({analysisStatus,onAnalyze,onAddFolder,onError,pins,initial,onCurrentChange}:{pins:PinModel;initial?:Person;analysisStatus:string;onAnalyze:()=>void;onAddFolder:()=>void;onError:(s:string)=>void;onCurrentChange:(id:number|null)=>void}){
+export default function People({analysisStatus,onAnalyze,onViewPhotos,onAddFolder,onError,pins,initial,onCurrentChange,suggestionRefreshes}:{pins:PinModel;initial?:Person;analysisStatus:string;onAnalyze:()=>void;onViewPhotos:()=>void;onAddFolder:()=>void;onError:(s:string)=>void;onCurrentChange:(id:number|null)=>void;suggestionRefreshes:Record<number,SuggestionRefresh>}){
   const [selected,setSelected]=useState<Person|null>(initial??null);
   const selectedId=selected?.id??null;
+  const suggestionRefresh=selectedId===null?undefined:suggestionRefreshes[selectedId];
   useEffect(()=>{
     onCurrentChange(selectedId);
     return ()=>onCurrentChange(null);
@@ -221,20 +218,33 @@ export default function People({analysisStatus,onAnalyze,onAddFolder,onError,pin
   const [tab,setTab]=useState(initial?'feed':'people');
   const [offset,setOffset]=useState(0);
   const [revision,setRevision]=useState(0);
+  const [batch,setBatch]=useState<PeopleBatch|null>(null);
+  const [undoStatus,setUndoStatus]=useState('');
+  useEffect(()=>{
+    let active=true;
+    api.latestPeopleBatch().then(value=>{if(active)setBatch(value);}).catch(error=>{if(active)onError(readableError(error));});
+    return()=>{active=false;};
+  },[revision,onError]);
+
   const [search,setSearch]=useState('');
   const [people,setPeople]=useState<Page<Person>|null>(null);
   const [facePage,setFacePage]=useState<Page<Face>|null>(null);
-  const [clusters,setClusters]=useState<FaceCluster[]|null>(null);
+  const [clusters,setClusters]=useState<Overview|null>(null);
+  const [overviewPerson,setOverviewPerson]=useState<NamedMatch|null>(null);
+  const overviewTrigger=useRef<HTMLElement|null>(null);
+  const overviewBack=useRef<HTMLButtonElement>(null);
+  const overviewTab=useRef<HTMLButtonElement>(null);
   const [summary,setSummary]=useState<PeopleSummary|null>(null);
   const [correction,setCorrection]=useState<Face|null>(null);
   const [includeWeak,setIncludeWeak]=useState(false);
   const [suggestions,setSuggestions]=useState<Suggestions|null>(null);
+  const [individualSuggestions,setIndividualSuggestions]=useState(false);
   const [after,setAfter]=useState(0);
   const [loading,setLoading]=useState(true);
   const [failure,setFailure]=useState('');
   const [editor,setEditor]=useState<Face|null>(null);
-  const [modal,setModal]=useState<'create'|'rename'|'merge'|'cluster'|null>(null);
-  const [activeCluster,setActiveCluster]=useState<FaceCluster|null>(null);
+  const [modal,setModal]=useState<'create'|'rename'|'merge'|null>(null);
+  const [activeCluster,setActiveCluster]=useState<ReviewGroup|null>(null);
   const [name,setName]=useState('');
   const [target,setTarget]=useState<number|null>(null);
   const [targetName,setTargetName]=useState('');
@@ -261,26 +271,40 @@ export default function People({analysisStatus,onAnalyze,onAddFolder,onError,pin
       const task = tab==='people'
         ? api.people({offset,limit:PAGE,search}).then(p=>{if(active)setPeople(p);})
         : tab==='clusters'
-        ? api.clusters(0.65).then(c=>{if(active)setClusters(c);})
+        ? api.clusterOverview().then(c=>{if(active)setClusters(c);})
         : tab==='feed'
         ? Promise.resolve()
         : tab==='suggestions'&&selected
-        ? api.suggestions(selected.id,after,includeWeak).then(p=>{if(active)setSuggestions(p);})
+        ? individualSuggestions
+          ? api.suggestions(selected.id,after,includeWeak).then(p=>{if(active)setSuggestions(p);})
+          : Promise.resolve()
         : api.peopleFaces({mode:tab,offset,limit:PAGE,person_id:selected?.id}).then(p=>{if(active)setFacePage(p);});
 
       task.then(()=>{if(active)setLoading(false);}).catch(e=>{if(active){setFailure(readableError(e));setLoading(false);}});
     },search?180:0);
     return()=>{active=false;clearTimeout(timer);};
-  },[tab,offset,search,selected?.id,revision,after,includeWeak,analysisStatus]);
+  },[tab,offset,search,selected?.id,revision,after,includeWeak,individualSuggestions,analysisStatus,suggestionRefresh?.revision]);
 
   useEffect(()=>{
     if(!selectedRef.current)return;
     let active=true;
-    api.person(selectedRef.current.id).then(current=>{if(active)setSelected(current);}).catch(e=>{if(active)onError(readableError(e));});
+    api.person(selectedRef.current.id).then(current=>{
+      if(active)setSelected(previous=>previous?.id===current.id?current:previous);
+    }).catch(e=>{if(active)onError(readableError(e));});
     return()=>{active=false;};
   },[revision]);
 
-  function switchTab(next:string){setTab(next);setOffset(0);setAfter(0);setIncludeWeak(false);setSearch('');setFailure('');}
+  useEffect(()=>{
+    if(overviewPerson)overviewBack.current?.focus();
+    else if(overviewTrigger.current){
+      const trigger=overviewTrigger.current;
+      overviewTrigger.current=null;
+      if(trigger.isConnected)trigger.focus();
+      else if(tab==='clusters')overviewTab.current?.focus();
+    }
+  },[overviewPerson,tab]);
+
+  function switchTab(next:string){setOverviewPerson(null);setTab(next);setOffset(0);setAfter(0);setIncludeWeak(false);setIndividualSuggestions(false);setSearch('');setFailure('');}
   function openPerson(person:Person){setSelected(person);switchTab('feed');}
   async function openPhoto(id:number){try{const value=await api.photo(id);setEditor(null);setPhoto(value);}catch(e){onError(readableError(e));}}
 
@@ -301,21 +325,21 @@ export default function People({analysisStatus,onAnalyze,onAddFolder,onError,pin
     }
   }
 
-  function openClusterNaming(c:FaceCluster){
-    setActiveCluster(c);
-    setName('');
-    setTarget(null);
-    setTargetName('');
-    setModalError('');
-    setModal('cluster');
-  }
-
   const tabs=selected
     ?[['feed','Фотографии'],['person','Исправить лица'],['suggestions','Предложения'],['unsure','Сомнения'],['rejected','Отказы'],['review','Сверка']]
-    :[['people','Все люди'],['clusters',`Группы похожих${clusters?.length?` · ${clusters.length}`:''}`],['unknown',`Неизвестные${summary?` · ${summary.unknown}`:''}`],['not_face','Не лица'],['review',`Нужна сверка${summary?` · ${summary.review}`:''}`]];
+    :[['people','Все люди'],['clusters','Группы похожих'],['not_face','Не лица'],['review',`Нужна сверка${summary?` · ${summary.review}`:''}`]];
 
   const list=tab==='suggestions'?suggestions?.items:facePage?.items;
+  const mosaicPerson=tab==='clusters'?overviewPerson:tab==='suggestions'&&!individualSuggestions?selected:null;
   const busyAnalysis=['starting','running','pausing','paused','cancelling'].includes(analysisStatus);
+  async function clearRejection(face:Face,person:number){
+    setSaving(true);
+    try{
+      await api.peopleChange({action:'clear_rejection',face_id:face.id,person_id:person});
+      refresh();
+    }catch(error){onError(readableError(error));}
+    finally{setSaving(false);}
+  }
 
   return <section className="people-section" aria-label="Люди">
     <div className="people-heading">
@@ -323,69 +347,65 @@ export default function People({analysisStatus,onAnalyze,onAddFolder,onError,pin
     </div>
 
     <div className="people-tabs navigation-choices" role="group" aria-label="Подборки людей" onKeyDown={navigateChoices}>
-      {tabs.map(([key,label])=><button type="button" key={key} aria-pressed={tab===key} onClick={()=>switchTab(key)}><ChoiceLabel>{label}</ChoiceLabel></button>)}
+      {tabs.map(([key,label])=><button type="button" key={key} ref={key==='clusters'?overviewTab:undefined} aria-pressed={tab===key} onClick={()=>switchTab(key)}><ChoiceLabel>{label}</ChoiceLabel></button>)}
       <button type="button" onClick={refresh}>Обновить</button>
     </div>
+
+    {batch&&<UndoPeopleBatch key={batch.id} batch={batch} onChanged={refresh} onUndo={()=>{setBatch(null);setUndoStatus('Назначение отменено.');}}/>}
+    {undoStatus&&<p role="status" className="people-hint">{undoStatus}</p>}
 
     {tab==='people'&&<label className="people-search">Поиск по имени<input name="people-search" value={search} onChange={e=>{setSearch(e.target.value);setOffset(0);}}/></label>}
 
     {tab==='feed'&&selected?<><p className="people-hint">Портрет и принадлежность лиц можно изменить во вкладке «Исправить лица».</p><Gallery query={{search:'',favorite_only:false,oldest_first:false,root_id:null,person_id:selected.id}} revision={revision} size={210} onOpen={setPhoto} onCount={setCount} onError={onError} onAddFolder={onAddFolder}/><span className="sr-only">В ленте {count} фото</span></>:<div className="people-scroll">
+      {tab==='suggestions'&&selected&&<div className="suggestion-switch">
+        <button type="button" onClick={()=>{
+          setIndividualSuggestions(!individualSuggestions);
+          setSuggestions(null);
+          setAfter(0);
+          setIncludeWeak(false);
+          if(!individualSuggestions)setLoading(true);
+        }}>{individualSuggestions?'Вернуться к мозаике':'Поштучная проверка и слабые совпадения'}</button>
+      </div>}
+      {tab==='suggestions'&&suggestionRefresh&&<p className="people-hint" role="status">
+        Новых фото в предложении после подтверждения: {nf.format(suggestionRefresh.new_photo_count)}
+      </p>}
+      {mosaicPerson&&<div className="cluster-mosaic">
+        {overviewPerson&&<button type="button" ref={overviewBack} className="cluster-back" onClick={()=>setOverviewPerson(null)}>
+          <ArrowLeft size={18}/> К группам похожих
+        </button>}
+        <SuggestionMosaic key={mosaicPerson.id} person={mosaicPerson}
+        revision={`${revision}:${analysisStatus}:${suggestionRefreshes[mosaicPerson.id]?.revision??0}`} onRefresh={refresh}
+        onManualReview={overviewPerson?setActiveCluster:undefined} onSaved={(value,profile,rejections)=>{
+          if(value)setBatch(value);
+          const messages=[];
+          if(value)messages.push(`Добавлено в профиль «${profile.name}» · ${nf.format(value.photo_count)} фото`);
+          if(rejections)messages.push(`Сохранено исключений для профиля «${mosaicPerson.name}» · ${nf.format(rejections)}`);
+          setUndoStatus(messages.join('. '));
+          refresh();
+        }}/></div>}
+      {(!mosaicPerson||tab==='clusters')&&<div hidden={!!mosaicPerson}>
       {tab==='suggestions'&&<div className="suggestion-controls"><p className="people-hint">Профиль: {suggestions?.reference_count||0} подтверждённых лиц, отказов для сравнения: {suggestions?.negative_count||0}. Сходство — не вероятность личности. Каждое совпадение проверяете вы.</p><label><input type="checkbox" name="weak-suggestions" checked={includeWeak} onChange={e=>{setIncludeWeak(e.target.checked);setAfter(0);}}/>Показать также слабые совпадения</label>{includeWeak&&<p className="review-note">Расширенный просмотр: здесь могут быть посторонние люди и ошибки детектора.</p>}</div>}
 
-      {tab==='clusters'&&<div className="clusters-intro">
-        <p className="people-hint">Photo Roll автоматически группирует похожие неразмеченные лица по сходству нейросетевых признаков. Назовите человека — и вся группа снимков свяжется в один клик.</p>
-      </div>}
-
-      {loading?<div className="empty-state" role="status">Открываем людей…</div>:failure?<div className="empty-state" role="alert"><ImageOff size={36}/><h2>Не удалось открыть раздел</h2><p>{failure}</p><button type="button" onClick={refresh}>Повторить</button></div>:tab==='people'&&people?.items.length?<><div className="people-grid">{people.items.map(p=><button type="button" className="person-card" key={p.id} onClick={()=>openPerson(p)}><span className="person-portrait"><FaceImage faceId={p.portrait_face} file={p.portrait_file}/></span><strong>{p.name}</strong><span>{nf.format(p.photo_count)} фото</span>{p.review_count>0&&<small>Нужна сверка: {p.review_count}</small>}</button>)}</div><Paging offset={offset} total={people.total} onPage={setOffset}/></>:tab==='clusters'&&clusters?.length?<div className="clusters-grid">
-        {clusters.map(c=><div className="cluster-card" key={c.id}>
-          <div className="cluster-avatar-stack">
-            <span className="person-portrait cluster-portrait"><FaceImage faceId={c.representative_face_id}/></span>
-            <span className="cluster-badge-count">{c.count} фото</span>
-          </div>
-          <div className="cluster-body">
-            <strong>Группа #{c.id}</strong>
-            <span className="muted">{c.photo_ids.length} {c.photo_ids.length===1?'снимок':c.photo_ids.length<5?'снимка':'снимков'} · {c.count} {c.count===1?'лицо':c.count<5?'лица':'лиц'}</span>
-            <button type="button" className="primary cluster-identify-btn" onClick={()=>openClusterNaming(c)}>
-              <Sparkles size={16}/> Кто это?
-            </button>
-          </div>
-        </div>)}
-      </div>:tab!=='people'&&tab!=='clusters'&&list?.length?<>
+      {loading&&!(tab==='clusters'&&clusters)?<div className="empty-state" role="status">Открываем людей…</div>:failure?<div className="empty-state" role="alert"><ImageOff size={36}/><h2>Не удалось открыть раздел</h2><p>{failure}</p><button type="button" onClick={refresh}>Повторить</button></div>:tab==='people'&&people?.items.length?<><div className="people-grid">{people.items.map(p=><button type="button" className="person-card" key={p.id} onClick={()=>openPerson(p)}><span className="person-portrait"><FaceImage faceId={p.portrait_face} file={p.portrait_file}/></span><strong>{p.name}</strong><span>{nf.format(p.photo_count)} фото</span>{p.review_count>0&&<small>Нужна сверка: {p.review_count}</small>}</button>)}</div><Paging offset={offset} total={people.total} onPage={setOffset}/></>:tab==='clusters'&&clusters&&(clusters.profiles.length||clusters.groups.length)?<ClusterOverview
+        overview={clusters} onGroup={setActiveCluster} onProfile={person=>{
+          overviewTrigger.current=document.activeElement instanceof HTMLElement?document.activeElement:null;
+          setOverviewPerson(person);
+        }}/>:tab!=='people'&&tab!=='clusters'&&list?.length?<>
         {tab==='suggestions'&&<p className="people-hint">Проверено в этой части: {suggestions?.examined}. Прошло фильтр: {suggestions?.eligible}. Подтвердите только подходящие лица.</p>}
-        <div className="face-grid">{list.map(f=><div className="face-card" key={f.id}><button type="button" className="face-open" onClick={()=>setEditor(f)}><span className="sr-only">Проверить лицо {f.id}: </span><span className="person-portrait"><FaceImage faceId={f.id}/></span><span>{fileName(f.path)}</span>{f.score!==null&&<small>Сходство: {f.score.toFixed(3)}</small>}{!f.current&&<small>Требуется сверка</small>}</button>{selected&&f.current&&tab==='suggestions'&&<div className="face-decisions">{(['confirmed','unsure','rejected'] as const).map((decision,i)=><button type="button" key={decision} disabled={saving} onClick={()=>{if(decision==='rejected'){setCorrection(f);return;}setSaving(true);void api.peopleChange({action:'decide',face_id:f.id,person_id:selected.id,decision}).then(refresh).catch(e=>onError(readableError(e))).finally(()=>setSaving(false));}}>{['Это он / она','Сомневаюсь','Другой человек'][i]}</button>)}</div>}</div>)}</div>
-        {tab!=='suggestions'&&facePage&&<Paging offset={offset} total={facePage.total} onPage={setOffset}/>}</>:<div className="empty-state"><Users size={42}/><h2>{tab==='people'?'Людей пока нет':tab==='clusters'?'Группы похожих лиц не найдены':tab==='review'?'Сверка не требуется':tab==='suggestions'?'Убедительных предложений в этой части нет':tab==='not_face'?'Отмеченных ошибок детектора нет':tab==='unsure'?'Нет отложенных решений':tab==='rejected'?'Нет отклонённых совпадений':'Неизвестных лиц пока нет'}</h2><p>{tab==='people'?(search?'Попробуйте другое имя.':'Откройте группы похожих лиц или неизвестные лица и задайте имя человеку.'):tab==='clusters'?'Когда медиатека просканирована, Photo Roll находит скопления лиц высокой схожести. Если лиц мало или все уже названы, здесь пусто.':tab==='review'?'Если снимок или геометрия изменятся, старые связи будут доступны здесь для подтверждения.':tab==='suggestions'?(suggestions?.reference_count?'Можно проверить следующую часть или включить слабые совпадения. Если встретилась игрушка, откройте лицо и отметьте ошибку детектора.':'Сначала назначьте человеку хотя бы одно актуальное лицо с сохранёнными признаками.'):tab==='not_face'?'Отмеченные ошибки можно открыть и вернуть в неизвестные.':summary?.photos===0?'Сначала подключите папку с фотографиями.':busyAnalysis?'Анализ ещё идёт или приостановлен. Готовые результаты появляются после обновления.':summary?.analyzed===0?'Запустите анализ лиц в разделе «Сканирование».':`Обработано снимков: ${summary?.analyzed||0}. В доступных результатах нет лиц для этой подборки.`}</p>{summary?.photos===0?<button type="button" onClick={onAddFolder}>Добавить папку</button>:!selected&&tab!=='review'&&<button type="button" onClick={onAnalyze}>{busyAnalysis?'Открыть ход анализа':'Анализ лиц'}</button>}</div>}
+        <div className="face-grid">{list.map(f=><div className="face-card" key={f.id}><button type="button" className="face-open" onClick={()=>setEditor(f)}><span className="sr-only">Проверить лицо {f.id}: </span><span className="person-portrait"><FaceImage faceId={f.id}/></span><span>{fileName(f.path)}</span>{f.score!==null&&<small>Сходство: {f.score.toFixed(3)}</small>}{!f.current&&<small>Требуется сверка</small>}</button>{selected&&f.current&&tab==='suggestions'&&<div className="face-decisions">{(['confirmed','unsure','rejected'] as const).map((decision,i)=><button type="button" key={decision} disabled={saving} onClick={()=>{if(decision==='rejected'){setCorrection(f);return;}setSaving(true);void api.peopleChange({action:'decide',face_id:f.id,person_id:selected.id,decision}).then(refresh).catch(e=>onError(readableError(e))).finally(()=>setSaving(false));}}>{['Это он / она','Сомневаюсь','Другой человек'][i]}</button>)}</div>}{selected&&tab==='rejected'&&<div className="face-decisions"><button type="button" disabled={saving} onClick={()=>void clearRejection(f,selected.id)}>Снять отказ</button></div>}</div>)}</div>
+        {tab!=='suggestions'&&facePage&&<Paging offset={offset} total={facePage.total} onPage={setOffset}/>}</>:<div className="empty-state"><Users size={42}/><h2>{tab==='people'?'Людей пока нет':tab==='clusters'?'Группы похожих лиц не найдены':tab==='review'?'Сверка не требуется':tab==='suggestions'?'Убедительных предложений в этой части нет':tab==='not_face'?'Отмеченных ошибок детектора нет':tab==='unsure'?'Нет отложенных решений':tab==='rejected'?'Нет отклонённых совпадений':'У человека пока нет назначенных лиц'}</h2><p>{tab==='people'?(search?'Попробуйте другое имя.':'Откройте «Группы похожих» или выберите «Лица на фотографии» в просмотрщике.'):tab==='clusters'?'Когда медиатека просканирована, Photo Roll находит скопления лиц высокой схожести. Если лиц мало или все уже названы, здесь пусто.':tab==='review'?'Если снимок или геометрия изменятся, старые связи будут доступны здесь для подтверждения.':tab==='suggestions'?(suggestions?.reference_count?'Можно проверить следующую часть или включить слабые совпадения. Если встретилась игрушка, откройте лицо и отметьте ошибку детектора.':'Сначала назначьте человеку хотя бы одно актуальное лицо с сохранёнными признаками.'):tab==='not_face'?'Откройте отметку, чтобы вернуть её к найденным лицам.':summary?.photos===0?'Сначала подключите папку с фотографиями.':busyAnalysis?'Анализ ещё идёт или приостановлен. Готовые результаты появляются после обновления.':summary?.analyzed===0?'Запустите анализ лиц в разделе «Сканирование».':`Обработано снимков: ${summary?.analyzed||0}. В доступных результатах нет лиц для этой подборки.`}</p>{tab==='people'&&summary&&summary.analyzed>0&&!search&&<button type="button" onClick={onViewPhotos}>Открыть фотографии</button>}{summary?.photos===0?<button type="button" onClick={onAddFolder}>Добавить папку</button>:!selected&&tab!=='review'&&<button type="button" onClick={onAnalyze}>{busyAnalysis?'Открыть ход анализа':'Анализ лиц'}</button>}</div>}
       {tab==='suggestions'&&suggestions?.next!==null&&suggestions?.next!==undefined&&<button type="button" onClick={()=>setAfter(suggestions.next!)}>Следующая часть лиц</button>}
+      </div>}
     </div>}
 
     {correction&&selected&&<OtherPerson face={correction} source={selected} onClose={()=>setCorrection(null)} onSaved={refresh}/>}
     {editor&&<FaceEditor initial={editor} person={selected} onClose={()=>setEditor(null)} onSaved={refresh} onOpen={openPhoto}/>}
 
-    {modal&&<Dialog title={modal==='create'?'Создать человека':modal==='rename'?'Изменить имя':modal==='merge'?'Объединить людей':'Кто этот человек?'} onClose={()=>{if(!saving)setModal(null);}} className="people-dialog"><div className="people-dialog-body">
-      {modal==='cluster'&&activeCluster?<div className="cluster-naming-modal">
-        <div className="cluster-preview-header">
-          <span className="person-avatar"><FaceImage faceId={activeCluster.representative_face_id}/></span>
-          <div>
-            <strong>Группа из {activeCluster.count} {activeCluster.count===1?'фото':'фотографий'}</strong>
-            <p className="muted">Вся группа снимков будет сразу привязана к выбранному человеку.</p>
-          </div>
-        </div>
-
-        <form onSubmit={e=>{
-          e.preventDefault();
-          if(!name.trim())return;
-          void change({action:'batch_assign',face_ids:activeCluster.face_ids,person_id:null,name:name.trim()});
-        }}>
-          <label>Новый человек<input name="cluster-new-name" autoFocus maxLength={120} value={name} onChange={e=>setName(e.target.value)} placeholder="Введите имя"/></label>
-          <button type="submit" className="primary" disabled={saving||!name.trim()}>Создать и назначить всем {activeCluster.count} фото</button>
-        </form>
-
-        <div className="cluster-or-divider"><span>или выберите существующего</span></div>
-
-        <PersonPicker value={target} onChange={(id,n)=>{setTarget(id);setTargetName(n||'');}}/>
-        <button type="button" className="primary" disabled={saving||!target} onClick={()=>void change({action:'batch_assign',face_ids:activeCluster.face_ids,person_id:target,name:null})}>
-          Назначить человеку {targetName||''}
-        </button>
-      </div>:modal==='merge'&&selected?<><p>Все подтверждённые лица «{selected.name}» будут перенесены выбранному человеку. Ошибочные назначения можно исправить отдельно.</p><PersonPicker value={target} onChange={(id,name)=>{setTarget(id);setTargetName(name||'');}} exclude={selected.id}/><button type="button" className="primary" disabled={saving||!target} onClick={()=>void change({action:'merge',source:selected.id,target:target!})}>Объединить с {targetName||'выбранным человеком'}</button></>:<form onSubmit={e=>{e.preventDefault();void change(modal==='create'?{action:'create',name,face_id:null}:{action:'rename',person_id:selected!.id,name});}}><label>Имя<input name="person-name" autoFocus maxLength={120} value={name} onChange={e=>setName(e.target.value)}/></label><button type="submit" className="primary" disabled={saving||!name.trim()}>{modal==='create'?'Создать':'Сохранить'}</button></form>}
+    {activeCluster&&<GroupReview cluster={activeCluster} onClose={()=>setActiveCluster(null)} onSaved={value=>{
+      setActiveCluster(null);setBatch(value);setUndoStatus('');refresh();
+    }}/>}
+    {modal&&<Dialog title={modal==='create'?'Создать человека':modal==='rename'?'Изменить имя':'Объединить людей'} onClose={()=>{if(!saving)setModal(null);}} className="people-dialog"><div className="people-dialog-body">
+      {modal==='merge'&&selected?<><p>Все подтверждённые лица «{selected.name}» будут перенесены выбранному человеку. Ошибочные назначения можно исправить отдельно.</p><PersonPicker value={target} onChange={(id,name)=>{setTarget(id);setTargetName(name||'');}} exclude={selected.id}/><button type="button" className="primary" disabled={saving||!target} onClick={()=>void change({action:'merge',source:selected.id,target:target!})}>Объединить с {targetName||'выбранным человеком'}</button></>:<form onSubmit={e=>{e.preventDefault();void change(modal==='create'?{action:'create',name,face_id:null}:{action:'rename',person_id:selected!.id,name});}}><label>Имя<input name="person-name" autoFocus maxLength={120} value={name} onChange={e=>setName(e.target.value)}/></label><button type="submit" className="primary" disabled={saving||!name.trim()}>{modal==='create'?'Создать':'Сохранить'}</button></form>}
       {modalError&&<p role="alert" className="people-error">{modalError}</p>}
     </div></Dialog>}
 

@@ -67,6 +67,7 @@ export default function Gallery({query,revision,size,onOpen,onCount,onError,onAd
   const needed=new Set<number>();
   for(const row of items){if(isPanel(row.index))continue;const index=baseIndex(row.index),group=groupAt(index);if(!group||index===group.row)continue;const start=group.offset+(index-group.row-1)*columns;for(let i=start;i<Math.min(start+columns,group.offset+group.count);i++)needed.add(Math.floor(i/PAGE));}
   const rangeKey=[...needed].join(',');
+  const visiblePages=useRef(needed);visiblePages.current=needed;
   // A catalog refresh must not dismiss a series the user is inspecting.
   // A changed query has a different result set, so its disclosure closes.
   useEffect(()=>setOpened(null),[queryKey]);
@@ -80,15 +81,23 @@ export default function Gallery({query,revision,size,onOpen,onCount,onError,onAd
     pending.current=new Set();setFailure('');
     if(reset||pageRef.current.size===0)setLoading(true);
     if(reset){setOpened(null);setPages(new Map());setGroups([]);scroller.current?.scrollTo({top:0});}
-    Promise.all([api.galleryGroups(queryRef.current),api.photos({...queryRef.current,offset:0,limit:PAGE})]).then(([days,page])=>{
+    // Replace the visible pages together so a refresh doesn't leave holes
+    // in the grid when the user has scrolled past the first page.
+    const refreshedPages=reset?[0]:[...new Set([0,...visiblePages.current])];
+    Promise.all([
+      api.galleryGroups(queryRef.current),
+      Promise.all(refreshedPages.map(page=>api.photos({...queryRef.current,offset:page*PAGE,limit:PAGE}))),
+    ]).then(([days,results])=>{
       if(version!==generation.current)return;
-      setPages(new Map([[0,page.items]]));setGroups(days);
+      setPages(new Map(results.map((result,index)=>[refreshedPages[index],result.items])));setGroups(days);
       setOpened(old=>{
         if(!old)return null;
-        const position=page.items.findIndex(p=>p.stack?.id===old.photo.stack?.id);
-        if(position>=0)return {photo:page.items[position],index:position};
-        // The refreshed first page covers this position: the stack left the result.
-        if(old.index<PAGE||!days.length)return null;
+        for(const [page,offset] of refreshedPages.entries()){
+          const position=results[page].items.findIndex(p=>p.stack?.id===old.photo.stack?.id);
+          if(position>=0)return {photo:results[page].items[position],index:offset*PAGE+position};
+        }
+        // The refreshed pages cover this position: the stack left the result.
+        if(refreshedPages.includes(Math.floor(old.index/PAGE))||!days.length)return null;
         return old;
       });countCallback.current(days.reduce((n,d)=>n+(d.originals??d.count),0));setLoading(false);
     }).catch(error=>{if(version===generation.current){setFailure(readableError(error));setLoading(false);}});
